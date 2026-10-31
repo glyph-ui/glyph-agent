@@ -149,6 +149,16 @@ Anlass: Die Nachfrage „wie oft muss ich das tun?" ging **wörtlich** an Exa/Ti
 - **Aus-Schalter:** `GLYPH_SEARCH_BRIDGE=0` (dann wieder wörtlich wie vorher).
 - Tests: `tests/test_query_bridge.py`, `tests/test_web_bridge_wiring.py`; UI-Label `SearchBridge → Query` in `glyph-ui/server/stepBanner.mjs` + `glyph-agent-acp.mjs`.
 
+### Settled decisions (Ein Aufruf 2026-10-31)
+
+Anlass: Jede Suche brauchte zwei Modell-Aufrufe (Entwurf, dann Neufassung mit Belegregeln) — mit langsamen Modellen 1–4 min pro Antwort.
+
+- **Prompt aus `run()` kommt an:** `_call_llm` nimmt die übergebene `system`-Message (Modus-Hinweis Search, name_match-/PDF-Regeln, Verlauf, Auswahl-Hinweis) statt sie zu verwerfen und einen Generik-Prompt zu bauen. Vorher erreichte nichts davon das Modell. Lokaler Pfad unverändert.
+- **Belegregeln im ersten Aufruf:** Liegen Belege vor (Precheck/Tools), trägt jede Runde `answer_system` mit.
+- **Ein Aufruf:** Prosa nach Belegen ist final, wenn `_is_final_prose` (≥ 80 Zeichen, kein Werkzeug-JSON, keine Datei-Rückfrage). Sonst zweiter Aufruf wie bisher. Log: `agent_final.one_call`.
+- **Zeitlimit:** `CHAT_TIMEOUT=60` (°_Agent, je Aufruf); ^_tick bleibt bei `CODE_CHAT_TIMEOUT=300`.
+- Tests: `tests/test_one_call.py`.
+
 ## Settled decisions (C′ 2026-08-07)
 
 - **glyph-agent Default** bleibt **Vault-only** (kein Shell, kein allgemeines Repo-Schreiben).

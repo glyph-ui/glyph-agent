@@ -1158,6 +1158,16 @@ def _note_already_read(tool_results, path):
     return False
 
 
+def _is_final_prose(text):
+    """Antwort taugt als Endfassung: kein Stub, kein Werkzeug-JSON, keine Datei-Rückfrage."""
+    raw = (text or "").strip()
+    if len(raw) < 80:
+        return False
+    if tool_registry.try_parse_tool_call(raw):
+        return False
+    return not _is_ask_to_read(raw)
+
+
 def _substantial_prose(text):
     """Echte Antwort, kein Werkzeug-JSON und keine Rückfrage nach der Datei."""
     raw = (text or "").strip()
@@ -1334,7 +1344,7 @@ def run(
                {type: "answer", status: "content", text: str}  # nur Final / Status
     images: optionale OpenAI image_url-Parts (Vision) für den ersten Nutzerturn.
     vault_search: None = bisheriges B+ (Jobs/compat: VaultFind-Precheck).
-                  False = nur Web (Exa/TinyFish), Vault + memory-wiki aus (UI-Apfel aus).
+                  False = nur Web (Exa/TinyFish), Vault + memory-wiki aus (UI-Modus Search).
                   True + vault_selected=None = B+-Precheck.
     vault_selected: Liste gewählter Treffer aus der manuellen Ordner-Suche.
                     Nicht None → Arbeits-Vault nur diese Treffer; memory-wiki extra.
@@ -1437,11 +1447,11 @@ def run(
             else ""
         )
         + (
-            "\nWeb-Modus (Apfel AUS): Du suchst NUR im Internet (Exa + TinyFish). "
+            "\nSearch-Modus: Du suchst NUR im Internet (Exa + TinyFish). "
             "Arbeits-Vault UND memory-wiki sind aus — keine lokalen Dokumente, kein ReadPdf. "
-            "Wenn die Frage lokale Unterlagen betrifft, sage ausdrücklich: „Web-Modus — ich "
-            "sehe deine Dokumente nicht; Apfel einschalten für die Vault-Suche.“ Beantworte "
-            "die Frage trotzdem so gut es geht aus dem Web."
+            "Wenn die Frage lokale Unterlagen betrifft, sage ausdrücklich: „Search-Modus — ich "
+            "sehe deine Dokumente nicht; wähle im Sendemenü „Vault“, um in deinen Unterlagen "
+            "zu suchen.“ Beantworte die Frage trotzdem so gut es geht aus dem Web."
             if web_only
             else ""
         )
@@ -1731,7 +1741,12 @@ def run(
             parsed, _pending_call = _pending_call, None
             reply = ""
         else:
-            reply = call_llm(messages_for_llm)
+            # Mit Belegen (Precheck/Tools) tragen schon diese Runde die Belegregeln —
+            # dann ist die Prosa-Antwort final und es braucht keinen zweiten Aufruf.
+            reply = call_llm(
+                messages_for_llm,
+                extra_system=answer_system if tool_calls else None,
+            )
             parsed = tool_registry.try_parse_tool_call(reply)
             if parsed is None:
                 from core import chat_file as _chat_file
@@ -1775,13 +1790,19 @@ def run(
                 # eine andere Endfassung kommt. Sonst sieht der Nutzer vier
                 # Entwürfe und am Schluss die Bitte, die Datei zu nennen.
                 visible = _public_text(reply)
-                _emit({"type": "step", "action": "OpenRouter", "status": "done",
-                       "detail": "formuliert finale Antwort (Single-Call mit Belegpflicht)"})
-                # SINGLE-CALL (0.3): Striktheitsregeln + Belegpflicht im Final-Call.
-                final = call_llm(
-                    _final_messages(user_message, tool_results, prior_history=prior_history),
-                    extra_system=answer_system,
-                )
+                one_call = _is_final_prose(visible)
+                if one_call:
+                    _emit({"type": "step", "action": "OpenRouter", "status": "done",
+                           "detail": "finale Antwort (ein Aufruf mit Belegpflicht)"})
+                    final = reply
+                else:
+                    # Nur Zwischenprosa: Endfassung in einem zweiten Aufruf nachziehen.
+                    _emit({"type": "step", "action": "OpenRouter", "status": "done",
+                           "detail": "formuliert finale Antwort (Single-Call mit Belegpflicht)"})
+                    final = call_llm(
+                        _final_messages(user_message, tool_results, prior_history=prior_history),
+                        extra_system=answer_system,
+                    )
                 final = _block_ask_to_read(
                     final, call_llm, user_message, tool_results,
                     prior_history, answer_system,
@@ -1812,7 +1833,8 @@ def run(
                         _pending_call = _req
                         continue
                 elif (
-                    visible
+                    not one_call
+                    and visible
                     and not _is_ask_to_read(visible)
                     and visible.strip() != (final or "").strip()
                 ):
@@ -1830,6 +1852,7 @@ def run(
                     rounds=rounds,
                     chars=len(final),
                     single_call=True,
+                    one_call=one_call,
                     prior_msgs=len(prior_history or []),
                 )
                 return {"answer": final, "rounds": rounds, "tool_calls": tool_calls, "ok": True,
@@ -3250,12 +3273,20 @@ def _call_llm(messages, extra_system=None, images=None, web_only=False, allow_we
     if web_only:
         _base = _strip_vault_hints(_base)
         _research = _strip_vault_hints(_research)
+    # Den in run() gebauten Prompt (Modus-Hinweise, PDF-Regeln, Verlauf) nicht
+    # verwerfen — vorher fiel er hier weg und nur der Generik-Prompt kam an.
+    caller_system = next(
+        (str(m.get("content") or "") for m in messages if m.get("role") == "system"),
+        "",
+    )
     if _local and not allow_web:
         system = (
             _base
             + "\n\nDIESER TURN: keine Web-Suche. Antworte direkt. "
             "Erfinde keine aktuellen Preise, Löhne oder Fristen."
         )
+    elif caller_system and not _local:
+        system = caller_system
     else:
         system = (_base + _research + "\n" + research.policy_prompt_snippet())
     try:
