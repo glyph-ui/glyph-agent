@@ -13,7 +13,7 @@ Lokale Engine hinter dem Glyph-Profil **glyph-agent**: Vault-Gedächtnis, Recher
 | Node | Tut | Quellen | Hängt an / produziert |
 |------|-----|---------|------------------------|
 | **HTTP** | `/chat`, `/health`, `/vault/find`, vaults/workspaces/recurring/tasks CRUD | `server.py` | alle Loops |
-| **Agent-Loop** | B+: VaultFind → Tools → Cloud-Denker. UI: `vault_search=false` = memory-wiki + offenes Web; Auswahl = Arbeits-Vault + Wiki | `core/tool_loop.py`, `core/agent.py`, `core/vault_preview.py`, `core/vault_scope.py` | retrieval, research, vault_tools |
+| **Agent-Loop** | B+: VaultFind → Tools → Cloud-Denker. UI: `vault_search=false` = nur offenes Web; Auswahl = Arbeits-Vault + Wiki | `core/tool_loop.py`, `core/agent.py`, `core/vault_preview.py`, `core/vault_scope.py` | retrieval, research, vault_tools |
 | **Vault-Schreiben** | Chat-Wachstum: CreateNote/ApplyEdit unter Themen/ + Wiki. Chat nie löschen/leeren. Job `td-wiki-hygiene` darf doppelt tote Wiki-Dateien in den 30-Tage-Korb. | `core/vault_write_policy.py`, `core/vault_tools.py`, `scripts/wiki_hygiene.py` | tool_loop, jobs |
 | **Code-Loop** | ^_tick (Nachfolger ^_Code): Read/Write/Grep/Shell; Freigabe Einmal/Auftrag/Task; **TaskFinish** schließt Glyph-Aufgabe (Artefakt + `done`, kein Workspace-Grant) | `core/code_loop.py`, `core/code_tools.py`, `core/tasks.py` | `workspaces_registry`, Grant-Store, `~/.glyph/tasks.json` |
 | **Routine-Ordner** | ^_tick: `Daily/` · `Inbox/` · `Blocked/` · `Done/` · `Log/` unter `~/ObsidianVaults/memory-wiki/Routinen/`; Anlegen/Lesen/Verschieben/Protokoll über Routine-Tools, Plan & Aktivität über `RoutineOverview`/`RoutinePlan`/`RoutineSet`/`RoutineRun` (SoT `jobs/recurring.json` + `~/.glyph/tasks.json`); HTTP `GET /routines/overview` für die UI | `core/routines.py`, `core/tool_registry.py` (CODE_TOOLS) | Vault `memory-wiki`, `recurring`, `tasks` |
@@ -59,7 +59,7 @@ Ein nach außen sichtbares Finde-Werkzeug; intern hybrid Embedding + Keyword üb
 _Avoid_: VaultRecall, VaultSearch (Aliase, kein neuer Begriff)
 
 **Ordner-Suche**:
-Manueller Arbeits-Vault-Zugriff aus der UI (Modus Vault bei °_Agent). `POST /vault/find` liefert Treffer ohne LLM (Arbeits-Vault; leer → KomNet, sonst DGUV). `/chat` mit `vault_search=false`: memory-wiki + TinyFish/Exa + offenes Web, kein Arbeits-Vault. KomNet und DGUV sind dabei normale Webtreffer, kein Verbot. `vault_selected`: gewählte Arbeits-Vault-/KomNet-/DGUV-Treffer plus memory-wiki. Ohne diese Felder bleibt B+ (Jobs). TinyFish und Exa immer.
+Manueller Arbeits-Vault-Zugriff aus der UI (Modus Vault bei °_Agent). `POST /vault/find` liefert Treffer ohne LLM (Arbeits-Vault; leer → KomNet, sonst DGUV). `/chat` mit `vault_search=false`: nur TinyFish/Exa (offenes Web), kein memory-wiki, kein Arbeits-Vault. KomNet und DGUV sind dabei normale Webtreffer, kein Verbot. `vault_selected`: gewählte Arbeits-Vault-/KomNet-/DGUV-Treffer plus memory-wiki. Ohne diese Felder bleibt B+ (Jobs). TinyFish und Exa immer.
 _Avoid_: Arbeits-Vault ohne Apfel; Wiki hinter den Apfel; HTML-Scrape der Zielseite; offene Websuche als Apfel-Fallback
 
 **OpenRouter (Technik)**:
