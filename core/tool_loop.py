@@ -66,16 +66,28 @@ _DSML_UNPARSED = (
 )
 
 
+# Rohes Aufruf-Markup ohne DSML-Mark (dots-3 <dots_function_call>, <invoke name=…>).
+_CALL_MARKUP_RE = re.compile(
+    r"<\s*(?:tool_calls?|dots_function_call|function_calls?|invoke\s+name|arg_key)\b", re.I,
+)
+
+
+def _has_call_markup(text):
+    return bool(text) and (
+        tool_registry.looks_like_dsml(text) or _CALL_MARKUP_RE.search(text) is not None
+    )
+
+
 def _public_text(text):
-    """Nutzer-sichtbarer Text: DeepSeek-DSML-Markup nie durchlassen."""
+    """Nutzer-sichtbarer Text: Tool-Markup (DSML, dots-3, <tool_call>) nie durchlassen."""
     raw = (text or "").strip()
     if not raw:
         return ""
     if tool_registry.looks_like_dsml(raw):
         return tool_registry.prose_before_dsml(raw)
-    if "<tool_call" in raw.lower() or "<tool_calls" in raw.lower():
-        cut = re.search(r"<tool_calls?\b", raw, re.I)
-        return (raw[:cut.start()] if cut else "").strip()
+    cut = _CALL_MARKUP_RE.search(raw)
+    if cut:
+        return raw[:cut.start()].strip()
     named = re.search(r"\{\s*\"name\"\s*:\s*\"ChatDatei\"", raw, re.I)
     if named:
         return raw[:named.start()].strip()
@@ -1158,6 +1170,40 @@ def _note_already_read(tool_results, path):
     return False
 
 
+# „Ich suche …“ im Search-Modus: der Nutzer will Fundstellen, keine eigene
+# Ausarbeitung (Meldung 2026-10-31: Antwort lieferte Pflichtinhalte statt Treffer).
+_FIND_RE = re.compile(
+    r"\bich\s+such\w*|^\s*such\w*\b|\bwo\s+(?:finde|bekomme|gibt\s+es)\b"
+    r"|\bgibt\s+es\s+(?:\S+\s+){0,4}(?:vorlage|muster|formular|dokument|merkblatt|unterlage)",
+    re.I,
+)
+
+_FIND_ONLY_RULE = (
+    "- TREFFERLISTE: Der Nutzer sucht Fundstellen. Antworte NUR mit den gefundenen "
+    "Treffern als Liste: je Treffer [Titel](URL) und ein kurzer Satz, was es ist "
+    "(Vorlage, Merkblatt, Kurs, Shop-Seite …). Format, Umfang und Preis nur, wenn "
+    "sie im Treffer stehen. Zuerst kostenlose, direkt herunterladbare Vorlagen. "
+    "Keine eigene Gliederung, keine Pflichtinhalte, keine Rechtsgrundlagen-Liste, "
+    "kein Satz über Kontext oder Treffer selbst. Gib den Inhalt der Vorlagen "
+    "nicht wieder und baue keine eigene Fassung daraus. Höchstens ein Schlusssatz mit "
+    "einem Angebot (Abschnitt erklären oder eigene Fassung entwerfen).\n"
+)
+
+
+# Kurzfassung direkt hinter den Treffern — dort hält sich das Modell eher daran
+# als am Ende des System-Prompts (dots-3 erzählte sonst jede dritte Vorlage nach).
+_FIND_ONLY_HINT = (
+    "Antwortform: Der Nutzer sucht Fundstellen. Gib nur die Trefferliste aus — "
+    "je Treffer [Titel](URL) und ein Satz, was es ist. Den Inhalt der Seiten "
+    "nicht wiedergeben."
+)
+
+
+def _is_find_request(message):
+    """Reine Fundstellen-Suche („ich suche …“, „wo finde ich …“)."""
+    return bool(_FIND_RE.search(message or ""))
+
+
 def _is_final_prose(text):
     """Antwort taugt als Endfassung: kein Stub, kein Werkzeug-JSON, keine Datei-Rückfrage."""
     raw = (text or "").strip()
@@ -1410,6 +1456,12 @@ def run(
     # zwischen Web-Precheck und Modell-Runde.
     web_plan_holder = {}
     exclude = ["DeepResearch"]
+    from core import chat_file as _cf
+    no_chat_file = not (_cf.wants(user_message) or _cf.recent_create(user_message, prior_history))
+    if no_chat_file:
+        # Ohne Erstell-Wunsch überspringt der Dispatch ChatDatei ohnehin — gar nicht
+        # erst anbieten, sonst kostet der Versuch eine ganze Modell-Runde.
+        exclude.append("ChatDatei")
     if web_only:
         # Web-Modus: keine Vault-Suche, kein lokales Lesen — nur Exa/TinyFish.
         exclude.extend(_WEB_BLOCKED_TOOLS)
@@ -1424,12 +1476,19 @@ def run(
         # Sonst widerspricht der Rollentext dem Web-Absatz weiter unten.
         _base = _strip_vault_hints(_base)
         _research = _strip_vault_hints(_research)
+    if no_chat_file:
+        # Der ChatDatei-Absatz lockt bei reinen Suchen zum Aufruf — weglassen.
+        _base = re.sub(r"DATEI IM CHAT:.*?die Suche unverändert lassen\. ", "", _base, flags=re.S)
     system = _base + "\n\n" + tool_prompt + (
         "\n\nWICHTIG: Wenn du ein Werkzeug brauchst, antworte NUR mit JSON "
         "{\"tool\": Name, \"args\": {...}}. Kein Text drumherum. "
         "Wenn KEIN Werkzeug nötig ist, antworte normal auf Deutsch. "
         "Nie den Nutzer fragen, welche Vault-PDF zu öffnen — namenspassende "
-        "PDFs liest ReadPdf (Precheck oder Tool)."
+        "PDFs liest ReadPdf (Precheck oder Tool). "
+        "„Ich suche …“, „gibt es …“, „wo finde ich …“ ist eine Suche: nenne die "
+        "gefundenen Dokumente oder Seiten mit Titel und Link bzw. Pfad. ChatDatei "
+        "nur, wenn der Nutzer ausdrücklich eine Datei oder eigene Fassung will "
+        "(erstellen, schreiben, entwerfen, „ich brauche/benötige …“)."
         + (
             "\nDu kannst angehängte Bilder SEHEN (Vision). Beschreibe und analysiere "
             "sie, wenn der Nutzer ein Bild mitschickt."
@@ -1451,7 +1510,8 @@ def run(
             "Arbeits-Vault UND memory-wiki sind aus — keine lokalen Dokumente, kein ReadPdf. "
             "Wenn die Frage lokale Unterlagen betrifft, sage ausdrücklich: „Search-Modus — ich "
             "sehe deine Dokumente nicht; wähle im Sendemenü „Vault“, um in deinen Unterlagen "
-            "zu suchen.“ Beantworte die Frage trotzdem so gut es geht aus dem Web."
+            "zu suchen.“ Beantworte die Frage trotzdem so gut es geht aus dem Web. "
+            "Nenne am Ende die genutzten Webquellen als Markdown-Links [Titel](URL)."
             if web_only
             else ""
         )
@@ -1467,6 +1527,8 @@ def run(
     ) + _research + "\n" + research.policy_prompt_snippet(web_mode)
     if system_extra:
         system += "\n\n" + system_extra
+
+    find_only = web_only and no_chat_file and _is_find_request(user_message)
 
     # STRENGER Antwort-Prompt für Fachfragen NACH einem Tool-Call (Halluzinations-Schutz).
     # Identität/Chat-Ton: freistil; Fachfakten nur aus Tool-Ergebnis.
@@ -1498,6 +1560,9 @@ def run(
     if _is_local_provider():
         # Lokal: kurzer, frecher Antwort-Prompt statt des strengen Regelblocks.
         answer_system = _LOCAL_ANSWER_SYSTEM
+    if find_only:
+        # Im answer_system, weil _answer_from_evidence den run()-Prompt nicht trägt.
+        answer_system += "\n" + _FIND_ONLY_RULE
 
     tool_calls = []
     rounds = 0
@@ -1604,6 +1669,8 @@ def run(
             _emit({"type": "step", "action": "WebSearch", "status": "start",
                    "detail": "Web (Exa/TinyFish)"})
             _merge_precheck(acc, _run_web_precheck(user_message, intent, _emit, prior_history=prior_history, plan_holder=web_plan_holder))
+            if find_only and history and str(history[-1].get("content") or "").startswith("Web-Kontext vorab geladen"):
+                history[-1]["content"] += "\n" + _FIND_ONLY_HINT
     else:
         # --- ListVaultDir-Precheck bei Ordner-Inventar-Fragen ---
         if list_q:
@@ -1839,7 +1906,7 @@ def run(
                     and visible.strip() != (final or "").strip()
                 ):
                     _emit({"type": "draft", "status": "content", "text": visible})
-                leaked = tool_registry.looks_like_dsml(final)
+                leaked = _has_call_markup(final)
                 final = _public_text(final) or (_DSML_UNPARSED if leaked else (final or ""))
                 final = _deliver_chat_file(
                     user_message, final, prior_history, tool_calls, _emit,
@@ -1858,9 +1925,9 @@ def run(
                 return {"answer": final, "rounds": rounds, "tool_calls": tool_calls, "ok": True,
                         "trace": _build_trace(tool_calls, tool_results, steps=steps)}
             # Kein Tool gelaufen: reply ist die einzige und finale Antwort.
-            # DSML ohne parsebaren invoke nicht als Nutzertext leaken.
-            if tool_registry.looks_like_dsml(reply):
-                reply = tool_registry.prose_before_dsml(reply) or _DSML_UNPARSED
+            # DSML/dots-Markup ohne parsebaren invoke nicht als Nutzertext leaken.
+            if _has_call_markup(reply):
+                reply = _public_text(reply) or _DSML_UNPARSED
             if _is_ask_to_read(reply) and _has_pdf_text(tool_results):
                 reply = _block_ask_to_read(
                     reply, call_llm, user_message, tool_results,
@@ -1949,6 +2016,13 @@ def run(
                 final, call_llm, user_message, tool_results,
                 prior_history, answer_system,
             )
+            if _has_call_markup(final) or tool_registry.try_parse_tool_call(final or ""):
+                # Wieder ein Aufruf statt Antwort (dots-3): keine Runde mehr, aus den Treffern.
+                final = _answer_from_evidence(
+                    user_message, tool_results, prior_history, answer_system, call_llm,
+                    "Die Treffer liegen vor. Antworte jetzt daraus. Kein Werkzeug, kein Aufruf.",
+                )
+            final = _public_text(final) or _DSML_UNPARSED
             final = _deliver_chat_file(
                 user_message, final, prior_history, tool_calls, _emit,
             )
@@ -2064,8 +2138,9 @@ def run(
                     "result": {
                         "skipped": True,
                         "note": (
-                            "Nicht angefordert. Nur bei „Betriebsanweisung erstellen“. "
-                            "Suche unverändert lassen und aus den Treffern antworten."
+                            "Keine Datei — der Nutzer sucht nur. Antworte direkt aus den "
+                            "Treffern: nenne die gefundenen Vorlagen oder Seiten mit Titel "
+                            "und Link. Erwähne nicht, dass keine Datei erstellt wurde."
                         ),
                     },
                 }
@@ -2192,7 +2267,7 @@ def run(
                 final, call_llm, user_message, tool_results,
                 prior_history, answer_system,
             )
-            leaked = tool_registry.looks_like_dsml(final)
+            leaked = _has_call_markup(final)
             final = _public_text(final) or (_DSML_UNPARSED if leaked else (final or "").strip())
             final = _deliver_chat_file(
                 user_message, final, prior_history, tool_calls, _emit,

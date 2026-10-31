@@ -729,29 +729,29 @@ def _parse_xml_tool_call(text):
     return (name, args)
 
 
-def _parse_plain_invoke_tool_call(text):
-    """Erster <invoke name="X">…</invoke>-Block OHNE DSML-Mark (ASCII-Leak).
+# dots-3 ruft in seinem eigenen Format mit eigenen Namen auf
+# (<dots_function_call><invoke name="web_search">…) — auf unsere Werkzeuge abbilden.
+_INVOKE_ALIASES = {
+    "web_search": "WebSearch",
+    "fetch_url": "FetchUrl",
+    "web_fetch": "FetchUrl",
+    "webfetch": "FetchUrl",
+}
 
-    DeepSeek schreibt gelegentlich:
-      <tool_calls>\n<invoke name="VaultFind">\n<parameter name="query">…</parameter>\n</invoke>\n</tool_calls>
-    Der DSML-Parser verlangt das U+FF5C-Mark — diese ASCII-Form erkennt er nicht.
-    """
-    if not text or "<invoke" not in text:
+
+def _invoke_tool_name(raw, known):
+    name = (raw or "").strip()
+    if not name:
         return None
-    # Nur bekannte Tool-Namen akzeptieren (verhindert False Positives, wenn das
-    # Modell über DSML/Invoke REDET statt es zu nutzen).
-    known = _known_tool_names()
-    inv = re.search(
-        r"<invoke\s+name=\"([^\"]+)\"\s*>(.*?)(?:</invoke>|$)",
-        text,
-        re.DOTALL | re.IGNORECASE,
-    )
-    if not inv:
-        return None
-    name = (inv.group(1) or "").strip()
-    if not name or (known and name not in known):
-        return None
-    body = inv.group(2) or ""
+    if not known or name in known:
+        return name
+    by_lower = {k.lower(): k for k in known}
+    name = by_lower.get(name.lower()) or _INVOKE_ALIASES.get(name.lower())
+    return name if name in known else None
+
+
+def _invoke_args(body):
+    """<parameter name="k">v</parameter>, dots-3 <arg_key>k</arg_key><arg_value>v</arg_value> oder JSON."""
     args = {}
     for pm in re.finditer(
         r"<parameter\s+name=\"([^\"]+)\"\s*>(.*?)</parameter>",
@@ -759,10 +759,48 @@ def _parse_plain_invoke_tool_call(text):
         re.DOTALL | re.IGNORECASE,
     ):
         key = (pm.group(1) or "").strip()
-        if not key:
-            continue
-        args[key] = _coerce_dsml_value(pm.group(2), None)
-    return (name, args)
+        if key:
+            args[key] = _coerce_dsml_value(pm.group(2), None)
+    for pm in re.finditer(
+        r"<arg_key>\s*(.*?)\s*</arg_key>\s*<arg_value>(.*?)</arg_value>",
+        body,
+        re.DOTALL | re.IGNORECASE,
+    ):
+        key = (pm.group(1) or "").strip()
+        if key:
+            args[key] = _coerce_dsml_value(pm.group(2), None)
+    if not args and "{" in body:
+        try:
+            obj, _ = json.JSONDecoder(strict=False).raw_decode(body[body.index("{"):])
+        except json.JSONDecodeError:
+            obj = None
+        if isinstance(obj, dict):
+            args = obj
+    return args
+
+
+def _parse_plain_invoke_tool_call(text):
+    """Erster <invoke name="X">…</invoke>-Block OHNE DSML-Mark (ASCII-Leak).
+
+    DeepSeek schreibt gelegentlich:
+      <tool_calls>\n<invoke name="VaultFind">\n<parameter name="query">…</parameter>\n</invoke>\n</tool_calls>
+    Der DSML-Parser verlangt das U+FF5C-Mark — diese ASCII-Form erkennt er nicht.
+    dots-3 packt dasselbe in <dots_function_call> und nennt Werkzeuge anders.
+    """
+    if not text or "<invoke" not in text:
+        return None
+    # Nur bekannte Tool-Namen akzeptieren (verhindert False Positives, wenn das
+    # Modell über DSML/Invoke REDET statt es zu nutzen).
+    known = _known_tool_names()
+    for inv in re.finditer(
+        r"<invoke\s+name=\"([^\"]+)\"\s*>(.*?)(?:</invoke>|$)",
+        text,
+        re.DOTALL | re.IGNORECASE,
+    ):
+        name = _invoke_tool_name(inv.group(1), known)
+        if name:
+            return (name, _invoke_args(inv.group(2) or ""))
+    return None
 
 
 def try_parse_tool_call(text):
@@ -799,7 +837,9 @@ def try_parse_tool_call(text):
     if cm:
         s = cm.group(1)
 
-    decoder = json.JSONDecoder()
+    # strict=False: Modelle (z. B. dots-3) schreiben echte Zeilenumbrüche in
+    # String-Werte (ChatDatei-Text); strikt fiel der Aufruf als Antworttext durch.
+    decoder = json.JSONDecoder(strict=False)
     idx = 0
     n = len(s)
     while idx < n:
