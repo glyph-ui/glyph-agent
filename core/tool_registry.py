@@ -770,10 +770,12 @@ def _invoke_args(body):
         if key:
             args[key] = _coerce_dsml_value(pm.group(2), None)
     if not args and "{" in body:
+        start = body[body.index("{"):]
+        dec = json.JSONDecoder(strict=False)
         try:
-            obj, _ = json.JSONDecoder(strict=False).raw_decode(body[body.index("{"):])
+            obj, _ = dec.raw_decode(start)
         except json.JSONDecodeError:
-            obj = None
+            obj = _decode_lenient(dec, start)
         if isinstance(obj, dict):
             args = obj
     return args
@@ -803,20 +805,35 @@ def _parse_plain_invoke_tool_call(text):
     return None
 
 
+# Ein Backslash vor anderem als " / b f n r t u ist in JSON ungültig; dots-3
+# schreibt Markdown-Escapes wie „\-“ in ChatDatei-Texte. „\\“ bleibt stehen.
+_BAD_JSON_ESCAPE = re.compile(r'\\\\|\\(?![\"/bfnrtu])')
+
+
+def _fix_json_escapes(text):
+    return _BAD_JSON_ESCAPE.sub(lambda m: m.group(0) if len(m.group(0)) == 2 else "", text)
+
+
+def _decode_lenient(decoder, text):
+    """JSON-Objekt bis zum Textende: verzeiht fehlende Schlussklammern und
+    ungültige Escapes. Nur wenn danach nichts mehr folgt (außer Schluss-Tags)."""
+    tail = re.sub(r"(?:\s*</[a-z_]+>)+\s*$", "", text).rstrip()
+    for cand in (tail, _fix_json_escapes(tail)):
+        for extra in ("", "}", "}}"):
+            try:
+                obj, end = decoder.raw_decode(cand + extra)
+            except json.JSONDecodeError:
+                continue
+            if end == len(cand) + len(extra) and isinstance(obj, dict):
+                return obj
+    return None
+
+
 def _decode_unclosed_call(decoder, s, idx):
-    """{"tool": …} ohne die letzten schließenden Klammern (dots-3 vergisst sie
-    bei langen ChatDatei-Texten). Nur wenn danach nichts mehr folgt."""
+    """{"tool": …}, das strikt nicht lesbar ist (fehlende Klammer, „\-“)."""
     if not re.match(r'\{\s*"(?:tool|name)"\s*:', s[idx:]):
         return None
-    tail = re.sub(r"(?:\s*</[a-z_]+>)+\s*$", "", s[idx:]).rstrip()
-    for extra in ("}", "}}"):
-        try:
-            obj, end = decoder.raw_decode(tail + extra)
-        except json.JSONDecodeError:
-            continue
-        if end == len(tail) + len(extra) and isinstance(obj, dict):
-            return obj
-    return None
+    return _decode_lenient(decoder, s[idx:])
 
 
 def try_parse_tool_call(text):

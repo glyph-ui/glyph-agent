@@ -59,6 +59,18 @@ def test_json_call_missing_closing_brace():
     assert tool_registry.try_parse_tool_call('{"tool": "ChatDatei", "args": {"text": "abgebr') is None
 
 
+def test_markdown_escape_in_json_text():
+    """dots-3 schreibt „\\-“ (Markdown) in den JSON-Text — ungültig, Inhalt ging verloren."""
+    inner = ('{"title": "BA Leitern", "format": "docx", '
+             '"text": "# BA\\n\\n## 1. Anwendungsbereich\\n\\- Leitern \\\\ Tritte"}')
+    raw = '<dots_function_call>\n<invoke name="ChatDatei">\n' + inner + '\n</parameter>\n</invoke>\n</dots_function_call>'
+    name, args = tool_registry.try_parse_tool_call(raw)
+    assert name == "ChatDatei"
+    assert args["text"] == "# BA\n\n## 1. Anwendungsbereich\n- Leitern \\ Tritte", args
+    name, args = tool_registry.try_parse_tool_call('{"tool": "ChatDatei", "args": ' + inner + '}')
+    assert args["text"].endswith("- Leitern \\ Tritte")
+
+
 def test_unknown_invoke_name_stays_prose():
     assert tool_registry.try_parse_tool_call('Text <invoke name="Quatsch"> mehr Text') is None
 
@@ -98,6 +110,7 @@ def test_run_never_answers_with_markup():
 if __name__ == "__main__":
     test_dots_calls_parse_to_our_tools()
     test_json_call_missing_closing_brace()
+    test_markdown_escape_in_json_text()
     test_unknown_invoke_name_stays_prose()
     test_markup_never_visible()
     test_run_never_answers_with_markup()
