@@ -803,6 +803,22 @@ def _parse_plain_invoke_tool_call(text):
     return None
 
 
+def _decode_unclosed_call(decoder, s, idx):
+    """{"tool": …} ohne die letzten schließenden Klammern (dots-3 vergisst sie
+    bei langen ChatDatei-Texten). Nur wenn danach nichts mehr folgt."""
+    if not re.match(r'\{\s*"(?:tool|name)"\s*:', s[idx:]):
+        return None
+    tail = re.sub(r"(?:\s*</[a-z_]+>)+\s*$", "", s[idx:]).rstrip()
+    for extra in ("}", "}}"):
+        try:
+            obj, end = decoder.raw_decode(tail + extra)
+        except json.JSONDecodeError:
+            continue
+        if end == len(tail) + len(extra) and isinstance(obj, dict):
+            return obj
+    return None
+
+
 def try_parse_tool_call(text):
     """
     Versucht, aus der Modell-Antwort einen Tool-Call zu extrahieren.
@@ -850,8 +866,11 @@ def try_parse_tool_call(text):
         try:
             obj, end = decoder.raw_decode(s, idx)
         except json.JSONDecodeError:
-            idx += 1
-            continue
+            obj = _decode_unclosed_call(decoder, s, idx)
+            if obj is None:
+                idx += 1
+                continue
+            end = n
         if isinstance(obj, dict) and "tool" in obj:
             name = str(obj.get("tool") or "")
             args = obj.get("args") or {}

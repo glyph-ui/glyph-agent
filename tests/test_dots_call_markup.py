@@ -47,6 +47,18 @@ def test_dots_calls_parse_to_our_tools():
         "FetchUrl", {"url": "https://example.com/ba.pdf"})
 
 
+def test_json_call_missing_closing_brace():
+    """dots-3 schließt bei langen Texten das äußere Objekt nicht (Live-Test 2026-11-01)."""
+    raw = ('<dots_function_call>\n{"tool": "ChatDatei", "args": {"title": "BA Leitern", '
+           '"format": "docx", "text": "# Betriebsanweisung\n\n*Firma und Datum ausfüllen.*"}')
+    name, args = tool_registry.try_parse_tool_call(raw)
+    assert name == "ChatDatei"
+    assert args["text"].startswith("# Betriebsanweisung")
+    assert tool_registry.try_parse_tool_call(raw + "\n</dots_function_call>")[0] == "ChatDatei"
+    # Abgeschnitten mitten im Text bleibt unlesbar — kein halber Aufruf.
+    assert tool_registry.try_parse_tool_call('{"tool": "ChatDatei", "args": {"text": "abgebr') is None
+
+
 def test_unknown_invoke_name_stays_prose():
     assert tool_registry.try_parse_tool_call('Text <invoke name="Quatsch"> mehr Text') is None
 
@@ -85,6 +97,7 @@ def test_run_never_answers_with_markup():
 
 if __name__ == "__main__":
     test_dots_calls_parse_to_our_tools()
+    test_json_call_missing_closing_brace()
     test_unknown_invoke_name_stays_prose()
     test_markup_never_visible()
     test_run_never_answers_with_markup()
