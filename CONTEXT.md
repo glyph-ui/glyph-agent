@@ -135,6 +135,17 @@ Anlass: „test“ als Suchanfrage lieferte Testverordnung/DGUV-Testseiten — d
 - Prompt (`research.policy_prompt_snippet`): „Mindestens Stufe 1/2 zitieren“ gilt **nur bei Rechtsfragen**; bei Sachfragen zählt der Inhalt. Nicht passende Treffer nicht aufzählen.
 - Tests: `tests/test_source_rank.py` (Relevanz, Amtssuche-Gating, Top-2-Volltext).
 
+### Settled decisions (Namens-Treffer im Precheck 2026-10-30)
+
+Anlass: „ich suche eine Betriebsanweisung für Leiter und Tritte" — der Agent nannte nur zwei `.docx` und fragte, ob eine Betriebsanweisung erstellt werden soll. Fertige PDFs lagen im Vault (`008_Leitern und Tritte.pdf`).
+
+- **Ursache:** Der Precheck lief nur über den Embedding-Index (`retrieval.vault_find`). „ich suche … für …“ verwässert die Query → es kamen generische MOC-Notizen zurück, keine Dateien. Die **Namens-Suche** (`vault_tools.match_vault_entries`) fand die Dateien sehr wohl — die UI (/vault/find) zeigte sie, das Modell nie.
+- **Namens-Treffer gehen ins Modell:** `tool_loop._vault_name_hits()` (reiner Disk-Scan, ~0,3 s) liefert die Treffer, `_vault_name_block()` schreibt sie in den Precheck-Kontext, `_merge_name_hits_into_result()` hebt sie zusätzlich ins VaultFind-Ergebnis (`source: "name_match"`), damit sie als Treffer sichtbar sind und die PDF als Dokument nachgeladen wird.
+- **PDF zuerst:** Im Namens-Block stehen fertige PDF-Formulare oben, Word/Text darunter. Prompt-Regel: „Liegt in den Treffern eine fertige PDF/Word-Datei, ist die Frage beantwortet — Datei lesen und mit Pfad nennen, **nicht** anbieten, sie zu erstellen/auszufüllen.“
+- **ReadDoc (neu):** `pdf_tools.read_doc()` liest `.docx/.doc/.xlsx/.pptx/.txt/.csv` aus dem Vault (ZIP+XML, ohne Fremdpakete) — ReadPdf kannte nur PDF, deshalb bekam das Modell von Word-Dateien nur Index-Auszüge. Tool `ReadDoc` ist in der Registry, im Web-Modus gesperrt und zählt als Quelle.
+- **Merge-Regel im UI-Trefferbild:** `vault_preview._put_file` verschlechtert den Score nicht mehr — ein Namens-Treffer (70–100) schlägt einen Embedding-Treffer (0–1); sonst verdrängte der spätere Index-Treffer die exakte Datei.
+- **Ordner-Tiefe:** Bei stark treffendem Ordner werden die Dateien der direkten Unterordner mitgenommen (nur wenn ihr Name selbst passt) — die fertige Vorlage lag in `Betriebsanweisung/Betriebsanweisungen/008_…pdf`.
+
 ### Settled decisions (Suchbrücke 2026-10-11)
 
 Anlass: Die Nachfrage „wie oft muss ich das tun?" ging **wörtlich** an Exa/TinyFish (Treffer: Winterdienst, Postzustellung). Der Web-Precheck kannte nur die aktuelle Nachricht; der Verlauf lag vor, wurde aber nie an die Suche übergeben. `_derive_web_query` war rein regelbasiert.

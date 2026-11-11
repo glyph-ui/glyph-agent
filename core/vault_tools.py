@@ -721,6 +721,24 @@ def _is_search_denied_vault(vault_root_or_name) -> bool:
     return bool(base) and base in _SEARCH_DENY_VAULT_BASENAMES
 
 
+# Dateiendungen, die die Ordner-Suche als Treffer liefert. Office-Dateien
+# (docx/xlsx/pptx) und Textdateien gehoeren dazu — sonst fand die Suche z. B.
+# eine Betriebsanweisung nur, wenn sie als .pdf vorlag.
+_HIT_FILE_EXT = (
+    ".md",
+    ".pdf",
+    ".docx",
+    ".doc",
+    ".xlsx",
+    ".xls",
+    ".pptx",
+    ".ppt",
+    ".txt",
+    ".csv",
+    ".rtf",
+)
+
+
 def match_vault_entries(query, limit=16, min_score=70):
     """
     Ordner und .md/.pdf-Dateien, deren *Name* zur Frage passt (Disk, kein Index).\n    Ordner namens Vorlagen werden nicht als Treffer geführt, Dateien darin schon.
@@ -827,7 +845,7 @@ def match_vault_entries(query, limit=16, min_score=70):
                     # Kein Dump aller Dateien in Vorlagen — Treffer nur per Dateiname.
                     if sc >= 85 and (dname or "").strip().lower() != "vorlagen":
                         for fn in filenames:
-                            if fn.startswith(".") or not fn.lower().endswith((".md", ".pdf")):
+                            if fn.startswith(".") or not fn.lower().endswith(_HIT_FILE_EXT):
                                 continue
                             child_rel = os.path.join(relroot, fn).replace("\\", "/")
                             try:
@@ -836,8 +854,30 @@ def match_vault_entries(query, limit=16, min_score=70):
                             except Exception:
                                 pass
                             _add_file(vault_name, child_rel, max(sc - 10, min_score), fn)
+                        # Eine Ebene tiefer: die fertige Datei liegt haeufig in
+                        # einem Unterordner ("Betriebsanweisung/Betriebsanweisungen/
+                        # 008_Leitern und Tritte.pdf"). Nur Dateien, deren Name
+                        # selbst zur Frage passt — kein Ordner-Dump.
+                        for sub in list(dirnames)[:12]:
+                            sub_abs = os.path.join(dirpath, sub)
+                            try:
+                                sub_files = os.listdir(sub_abs)
+                            except OSError:
+                                continue
+                            for fn in sub_files[:60]:
+                                if fn.startswith(".") or not fn.lower().endswith(_HIT_FILE_EXT):
+                                    continue
+                                if name_match_score(q, fn) < 45:
+                                    continue
+                                child_rel = os.path.join(relroot, sub, fn).replace("\\", "/")
+                                try:
+                                    if _is_blocked(child_rel) or _is_archive_source_path(child_rel):
+                                        continue
+                                except Exception:
+                                    pass
+                                _add_file(vault_name, child_rel, max(sc - 20, min_score), fn)
             for fn in filenames:
-                if fn.startswith(".") or not fn.lower().endswith((".md", ".pdf")):
+                if fn.startswith(".") or not fn.lower().endswith(_HIT_FILE_EXT):
                     continue
                 stem, _ext = os.path.splitext(fn)
                 sc = max(name_match_score(q, stem), name_match_score(q, fn))

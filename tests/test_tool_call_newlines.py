@@ -76,6 +76,8 @@ def test_create_still_offers_chatdatei():
 def test_find_request_answers_with_hit_list_only():
     seen = _excluded_tools_for("ich suche eine Betriebsanweisung für Leiter und Tritte")
     assert "TREFFERLISTE" in seen["extra"]
+    # Die Vault-Regel „Inhalt wiedergeben" würde die Trefferliste überstimmen.
+    assert "deren Inhalt wiedergeben" not in seen["extra"]
     # Antwortform steht direkt hinter den Treffern, nicht nur im System-Prompt.
     assert "Antwortform:" in seen["last_user"]
 
@@ -83,6 +85,7 @@ def test_find_request_answers_with_hit_list_only():
 def test_fact_question_keeps_normal_answer():
     seen = _excluded_tools_for("Wie oft müssen Leitern geprüft werden?")
     assert "TREFFERLISTE" not in seen["extra"]
+    assert "deren Inhalt wiedergeben" in seen["extra"]
     assert "Antwortform:" not in seen["last_user"]
 
 

@@ -500,7 +500,9 @@ def _handle_vault_find(payload):
         top_k = int((payload or {}).get("top_k") or 8)
     except (TypeError, ValueError):
         top_k = 8
-    return vault_preview.preview_vault_hits(query, top_k=top_k)
+    # "Im Ordner suchen": Treffer auf einen Ordnerbaum eingrenzen.
+    folder = str((payload or {}).get("folder") or "").strip() or None
+    return vault_preview.preview_vault_hits(query, top_k=top_k, folder=folder)
 
 
 def _handle_health():
@@ -690,6 +692,31 @@ def main():
                 self._send(400, {"ok": False, "error": str(e)[:200]})
                 return
             fmt = (params.get("format") or [""])[0].strip().lower()
+            if fmt == "text" and not abs_p.lower().endswith(".pdf"):
+                # Office-/Textdateien als Text liefern (docx/xlsx/pptx/txt/...).
+                # Ohne das blieb das Quellen-Fenster bei .docx binaer und unlesbar.
+                from core import office_text
+
+                low = abs_p.lower()
+                text, err = "", None
+                if low.endswith((".doc", ".docx", ".xlsx", ".pptx", ".pptm")):
+                    text, err = office_text.read_office(abs_p)
+                else:
+                    try:
+                        with open(abs_p, "r", encoding="utf-8", errors="replace") as fh:
+                            text = fh.read(400000)
+                    except Exception as e:  # noqa: BLE001
+                        text, err = "", str(e)[:200]
+                self._send(
+                    200,
+                    {
+                        "ok": not err,
+                        "text": text,
+                        "name": os.path.basename(abs_p),
+                        "error": err,
+                    },
+                )
+                return
             if fmt in ("pages", "text"):
                 if not abs_p.lower().endswith(".pdf"):
                     self._send(400, {"ok": False, "error": "kein PDF", "pages": []})
@@ -715,8 +742,20 @@ def main():
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
+            # Dateinamen mit Umlauten sind kein latin-1 -> ASCII-Fallback plus
+            # RFC-5987-Variante. Ohne das brach der Header die Antwort ab
+            # (UnicodeEncodeError) und die Datei war nicht ladbar.
+            fname = os.path.basename(abs_p)
+            ascii_name = fname.encode("ascii", "replace").decode("ascii").replace('"', "_")
+            try:
+                from urllib.parse import quote as _quote
+
+                fname_star = _quote(fname, safe="")
+            except Exception:
+                fname_star = ascii_name
             self.send_header(
-                "Content-Disposition", f'inline; filename="{os.path.basename(abs_p)}"'
+                "Content-Disposition",
+                f'inline; filename="{ascii_name}"; filename*=UTF-8\'\'{fname_star}',
             )
             origin = self._cors_origin()
             if origin:

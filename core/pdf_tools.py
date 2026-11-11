@@ -414,6 +414,62 @@ def read_pdf(path, max_chars=None, ocr=None, backend=None):
     }
 
 
+def read_doc(path, max_chars=None):
+    """Text aus einer Office-/Textdatei im Vault lesen (docx/doc/xlsx/pptx/txt).
+
+    ReadPdf kann nur PDF. Betriebsanweisungen liegen aber oft als .docx im
+    Vault — das Modell kam dann nicht an den Inhalt und meinte, es gebe nur
+    Auszuege. Diese Funktion nutzt core/office_text (ZIP+XML, ohne Fremdpakete).
+    """
+    if not path or not str(path).strip():
+        raise ValueError("ReadDoc: path fehlt")
+    raw = str(path).strip()
+    resolved = vault_tools._resolve_vault_path(raw)
+    if not resolved:
+        raise ValueError(vault_tools._outside_vault_error(raw))
+
+    rel = vault_tools._rel_to_root(resolved)
+    if vault_tools._is_blocked(rel):
+        raise PermissionError(f"Geschuetzter Ordner — Zugriff verweigert: {rel}")
+    if vault_tools._is_private(resolved):
+        raise PermissionError(f"Privat-Vault — Zugriff gesperrt (Schloss): {rel}")
+    low = resolved.lower()
+    if not low.endswith(
+        (".docx", ".doc", ".xlsx", ".xls", ".pptx", ".pptm", ".txt", ".csv", ".md")
+    ):
+        raise ValueError(f"Kein Office-/Text-Pfad: {path}")
+    if not os.path.isfile(resolved):
+        raise FileNotFoundError(f"Datei nicht gefunden: {path}")
+
+    if low.endswith((".docx", ".doc", ".xlsx", ".pptx", ".pptm")):
+        from . import office_text
+
+        text, err = office_text.read_office(resolved)
+    else:
+        try:
+            with open(resolved, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read(400000)
+        except OSError as e:
+            raise OSError(f"Datei nicht lesbar: {e}") from e
+        err = None
+    if err and not text:
+        return {
+            "ok": False,
+            "path": raw,
+            "content": "",
+            "error": str(err),
+        }
+    cap = int(max_chars) if max_chars else 20000
+    content = (text or "")[:cap]
+    return {
+        "ok": True,
+        "path": raw,
+        "content": content,
+        "chars": len(content),
+        "truncated": len(text or "") > cap,
+    }
+
+
 def _resolve_pdf_path(path):
     """Vault-Pfad zu PDF auflösen; BLOCKED_DIRS greifen."""
     if not path or not str(path).strip():

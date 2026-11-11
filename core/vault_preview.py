@@ -19,7 +19,7 @@ INDEX_WAIT_EMPTY_S = 20.0
 INDEX_STRONG_HYBRID = float(os.environ.get("VAULT_INDEX_STRONG_HYBRID", "0.70"))
 INDEX_STRONG_VECTOR = float(os.environ.get("VAULT_INDEX_STRONG_VECTOR", "0.55"))
 
-def preview_vault_hits(query, top_k=8, budget_s=None, now=None):
+def preview_vault_hits(query, top_k=8, budget_s=None, now=None, folder=None):
     """Namens-Treffer auf Disk + VaultFind-Eltern (+ ListVaultDir bei Inventar).
 
     Liefert {ok, query, status, hits:[{id, kind, path, title, excerpt, score}]}.
@@ -43,6 +43,15 @@ def preview_vault_hits(query, top_k=8, budget_s=None, now=None):
     def _is_wiki_hit(path):
         return bool(path) and vault_scope.path_in_roots(path, wiki_roots)
 
+    # Ordner-Scope: "Im Ordner suchen" grenzt die Treffer auf einen Teilbaum ein.
+    scope = _scope_path(folder)
+
+    def _in_scope(path):
+        if not scope:
+            return True
+        p = str(path or "").rstrip("/")
+        return p == scope or p.startswith(scope + "/")
+
     files = []
     folders = {}
     folder_by_disk = {}
@@ -54,6 +63,8 @@ def preview_vault_hits(query, top_k=8, budget_s=None, now=None):
         if not canon or canon in (".", "/"):
             return
         if _is_wiki_hit(canon):
+            return
+        if not _in_scope(canon):
             return
         leaf = canon.rstrip("/").rsplit("/", 1)[-1].lower()
         if leaf == "vorlagen":
@@ -84,6 +95,8 @@ def preview_vault_hits(query, top_k=8, budget_s=None, now=None):
             return
         if _is_wiki_hit(canon):
             return
+        if not _in_scope(canon):
+            return
         hit = dict(hit)
         hit["path"] = canon
         hit["id"] = f"file:{canon}"
@@ -92,9 +105,22 @@ def preview_vault_hits(query, top_k=8, budget_s=None, now=None):
         disk = _disk_id(canon)
         if disk in file_by_disk:
             i = file_by_disk[disk]
-            oldp = files[i].get("path") or ""
+            old = files[i]
+            oldp = old.get("path") or ""
             if _prefer_canon(oldp, canon) == canon:
-                files[i] = hit
+                # Score nie verschlechtern: ein Namens-Treffer (70–100) schlaegt
+                # einen Embedding-Treffer (0–1). Sonst verdraengte der spaeter
+                # kommende Index-Treffer die exakte Datei — die fertige PDF
+                # "008_Leitern und Tritte.pdf" verschwand so aus den Treffern.
+                old_score = _score_val(old.get("score"))
+                new_score = _score_val(hit.get("score"))
+                if old_score >= new_score:
+                    merged = dict(old)
+                    if hit.get("excerpt") and not merged.get("excerpt"):
+                        merged["excerpt"] = hit.get("excerpt")
+                    files[i] = merged
+                else:
+                    files[i] = hit
             return
         if canon in seen_files:
             return
@@ -200,6 +226,25 @@ def preview_vault_hits(query, top_k=8, budget_s=None, now=None):
         [h for h in files if _score_val(h.get("score")) >= 70],
         key=lambda h: (-_score_val(h.get("score")), h.get("path") or ""),
     )
+    # Mindestens ein fertiges PDF in den ersten vier Treffern: bei
+    # "Betriebsanweisung …" ist die fertige PDF (Vorlage) die gesuchte, die
+    # .docx daneben oft nur der Entwurf aus dem Eingang.
+    if len(named_files) > 4:
+        pdfs = [
+            f
+            for f in named_files
+            if str(f.get("path") or "").lower().endswith(".pdf")
+        ]
+        if pdfs and not any(
+            str(f.get("path") or "").lower().endswith(".pdf")
+            for f in named_files[:4]
+        ):
+            pdf = pdfs[0]
+            named_files = (
+                named_files[:3]
+                + [pdf]
+                + [f for f in named_files[3:] if f is not pdf]
+            )
     named_file_ids = {h.get("id") for h in named_files}
     other_files = [h for h in files if h.get("id") not in named_file_ids]
     # Inhalts-Treffer (Index/PDF-Chunks) sichtbar halten: 3 Plätze reservieren.
@@ -219,7 +264,7 @@ def preview_vault_hits(query, top_k=8, budget_s=None, now=None):
     # absolute Schwelle zu rechtfertigen — ohne Namens-Treffer gilt der
     # Vault als leer und der Web-Fallback darf ran.
     strong = bool(named_files or named_first)
-    if not strong:
+    if not strong and not scope:
         # Kein Namens-Treffer, aber starke Index-Treffer (Notizen/PDF-Chunks) →
         # Vault ist NICHT leer, Web-Fallback wäre falsch.
         _idx = [r for r in (found.get("results") or []) if isinstance(r, dict)]
@@ -229,7 +274,7 @@ def preview_vault_hits(query, top_k=8, budget_s=None, now=None):
             strong = True
     fallback = None
     tried = []
-    if not strong:
+    if not strong and not scope:
         from . import vault_web_fallback
 
         fb = vault_web_fallback.fallback_web_hits(
@@ -249,6 +294,21 @@ def preview_vault_hits(query, top_k=8, budget_s=None, now=None):
         "fallback": fallback,
         "tried": tried,
     }
+
+
+def _scope_path(folder):
+    """Kanonischer Pfad eines Ordner-Scopes (None = ganze Arbeits-Vault)."""
+    raw = str(folder or "").strip()
+    if not raw:
+        return None
+    try:
+        canon = vault_tools.canon_vault_path(raw)
+    except Exception:
+        canon = raw
+    canon = str(canon or "").strip()
+    if not canon or canon in (".", "/"):
+        return None
+    return canon.rstrip("/")
 
 
 def _snip_excerpt(path):

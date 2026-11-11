@@ -233,6 +233,18 @@ TOOLS = [
         "write": False,
     },
     {
+        "name": "ReadDoc",
+        "description": (
+            "Liest Text aus einer Office-Datei im Vault (.docx/.doc/.xlsx/.pptx) "
+            "oder einer Textdatei (.txt/.csv/.md). Lesen erlaubt, nie schreiben. "
+            "Nur Vault-Pfade; Zeichen-Cap. Nach Vault-Listing oder Suche sofort "
+            "die 1-2 Dateien lesen, deren Dateiname zur Frage passt. "
+            "Niemals den Nutzer fragen, welche Datei zu oeffnen."
+        ),
+        "args": {"path": "str, vault-relativer .docx/.xlsx/...-Pfad", "max_chars": "int (optional)"},
+        "write": False,
+    },
+    {
         "name": "MailList",
         "description": (
             "Listet E-Mail-Envelopes via himalaya CLI (graceful wenn fehlt). Read-only."
@@ -1110,6 +1122,14 @@ def _execute_agent(tool_name, args):
         from . import pdf_tools
         max_chars = args.get("max_chars")
         res = pdf_tools.read_pdf(
+            args.get("path", ""),
+            max_chars=int(max_chars) if max_chars is not None else None,
+        )
+        return {"ok": True, "result": res}
+    if tool_name == "ReadDoc":
+        from . import pdf_tools
+        max_chars = args.get("max_chars")
+        res = pdf_tools.read_doc(
             args.get("path", ""),
             max_chars=int(max_chars) if max_chars is not None else None,
         )
