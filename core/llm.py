@@ -85,13 +85,6 @@ def thinker_step_detail(kind="agent", model=None):
     else:
         configured = getattr(config, "AGENT_OPENROUTER_MODEL", "deepseek-v4-flash-vision-exp")
         prefix = "Cloud-Denker"
-    # Der lokale Kopf heisst auch so: sonst steht "Cloud-Denker" ueber einer
-    # Antwort, die den Rechner nie verlassen hat (Ternary Bonsai 2 27B).
-    try:
-        if getattr(get_provider(kind), "provider_name", "") == "local":
-            prefix = "Lokal-Denker"
-    except Exception:
-        pass
     used = model
     if not used:
         try:

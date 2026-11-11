@@ -670,7 +670,7 @@ def _is_local_provider(kind="agent"):
     Alle Lokal-Optimierungen haengen hieran — der Cloud-Pfad bleibt unberuehrt.
     """
     try:
-        return getattr(llm.get_provider(kind), "provider_name", "") == "local"
+        return False
     except Exception:
         return False
 

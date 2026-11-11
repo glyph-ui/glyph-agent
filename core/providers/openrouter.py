@@ -164,12 +164,9 @@ def _resolve_chat_timeout(timeout=None):
             return max(1, int(timeout))
         except (TypeError, ValueError):
             pass
-    # Lokaler Kopf: eigener, laengerer Timeout (siehe config.LOCAL_CHAT_TIMEOUT)
     try:
         from . import factory as _factory
 
-        if getattr(_factory.get_provider("agent"), "provider_name", "") == "local":
-            return max(1, int(getattr(_cfg, "LOCAL_CHAT_TIMEOUT", 600) or 600))
     except Exception:
         pass
     mode = getattr(_cfg, "MODE", "agent") or "agent"

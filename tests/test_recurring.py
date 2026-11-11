@@ -95,17 +95,23 @@ class RecurringFinishTests(unittest.TestCase):
         self.assertIn(phrase.split("\n", 1)[0], phrase)
 
     def test_cloud_job_hides_local_singleton(self):
+        """Cloud-Jobs duerfen den Chat-Singleton nicht umschalten.
+
+        Frueher stand hier der 27B-Provider (core.providers.local) — der ist
+        zusammen mit dem lokalen Modell entfernt. Der MLX-Provider bleibt als
+        Geruest fuer denselben Fall: nicht-Cloud im Singleton, Cloud im Job.
+        """
         from core import llm
         from core.providers.factory import _singletons
-        from core.providers.local import LocalProvider
+        from core.providers.mlx import MLXProvider
         saved = _singletons.get("agent")
-        _singletons["agent"] = LocalProvider()
+        _singletons["agent"] = MLXProvider()
         try:
-            self.assertEqual(llm.get_provider("agent").provider_name, "local")
+            self.assertEqual(llm.get_provider("agent").provider_name, "mlx")
             with llm.cloud_job():
-                self.assertNotEqual(llm.get_provider("agent").provider_name, "local")
+                self.assertNotEqual(llm.get_provider("agent").provider_name, "mlx")
                 self.assertFalse(recurring.tool_loop._is_local_provider())
-            self.assertEqual(llm.get_provider("agent").provider_name, "local")
+            self.assertEqual(llm.get_provider("agent").provider_name, "mlx")
         finally:
             if saved is None:
                 _singletons.pop("agent", None)

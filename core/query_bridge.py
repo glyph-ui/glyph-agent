@@ -373,7 +373,7 @@ def _model_provider():
 
 def _is_local():
     try:
-        return getattr(llm.get_provider("agent"), "provider_name", "") == "local"
+        return False
     except Exception:
         return False
 

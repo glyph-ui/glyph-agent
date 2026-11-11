@@ -32,7 +32,6 @@ PROVIDER_ALIASES = {
     "openrouter": "openrouter",
     "fallback": "openrouter",  # alter Alias: nur OpenRouter
     "hybrid": "hybrid",        # zeitbewusst: Direct ↔ OpenRouter
-    "local": "local",          # lokaler Server (Ternary Bonsai 2 27B)
 }
 
 
@@ -118,10 +117,10 @@ def apply_provider(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not raw:
         return current_models_snapshot()
     mode = _norm_provider(raw)
-    if mode not in ("direct", "openrouter", "hybrid", "local"):
+    if mode not in ("direct", "openrouter", "hybrid"):
         raise ValueError(
             f"Unbekannter Provider: {raw!r} "
-            "(erlaubt: direct, openrouter, hybrid, local, fallback)"
+            "(erlaubt: direct, openrouter, hybrid, fallback)"
         )
     kind = _norm_id(body.get("kind") or "agent").lower()
     if kind == "code":

@@ -7,11 +7,9 @@ und kennt nie die konkrete Klasse. Damit bleibt der Modellaustausch zentral
 (in core/config.py gesteuert).
 
 Chat-Provider: direct | openrouter | fallback | local.
-"local" = lokaler OpenAI-Server (Ternary Bonsai 2 27B), bewusst ohne Cloud-Fallback.
 """
 from .. import config
 from .direct import DirectProvider
-from .local import LocalProvider
 from .mlx import MLXProvider
 from .openrouter import OpenRouterProvider
 from .fallback import FallbackProvider
@@ -110,7 +108,6 @@ def _make_openrouter(kind="agent"):
 
 _PROVIDERS = {
     "mlx": lambda: MLXProvider(),
-    "local": lambda kind="agent": LocalProvider(),
     "direct": _make_direct,
     "openrouter": lambda kind="agent": _make_openrouter(kind),
     "hybrid": lambda kind="agent": _resolve_hybrid_provider(kind),
@@ -142,7 +139,7 @@ def cloud_provider(kind="agent"):
 def get_provider(kind="agent"):
     """
     Liefert den aktiven ModelProvider (Singleton pro kind).
-    Auswahl über config.PROVIDER / CODE_PROVIDER ('direct' | 'openrouter' | 'hybrid' | 'local' | 'mlx').
+    Auswahl über config.PROVIDER / CODE_PROVIDER ('direct' | 'openrouter' | 'hybrid' | 'mlx').
     Unbekannt → direct (B+-Default).
     """
     kind = str(kind or "agent").lower()
