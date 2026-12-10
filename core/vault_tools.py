@@ -242,6 +242,11 @@ def _is_blocked(relpath):
                 return True
     if _HEIKLE_PATH_RE.search(low):
         return True
+    # Web-Fläche (glyph-ui.com): gesperrte Ordner aus web-scope.json.
+    from . import web_surface as _ws
+
+    if _ws.denied_rel(relpath):
+        return True
     return False
 
 
@@ -251,6 +256,10 @@ def _is_private(abs_path):
     Gilt zusätzlich zu BLOCKED_DIRS: Privat-Vaults wie Peniel oder HSEQ Sync
     stehen dort nicht — Inhalt UND Dateinamen gehen nie an das Modell.
     """
+    from . import web_surface as _ws
+
+    if _ws.denied(abs_path):
+        return True  # Web-Fläche: nicht freigegeben
     try:
         from . import vaults_registry as _vr
 
@@ -1654,3 +1663,32 @@ def obsidian_open(path):
             "vault": vault_name,
             "message": f"Obsidian-Open fehlgeschlagen: {e}",
         }
+
+
+# --- Web-Fläche (glyph-ui.com): Namens-Treffer und Ordnerlisten filtern ---------
+# Die Disk-Namenssuche und ListVaultDir prüfen BLOCKED_DIRS, kennen aber die
+# Freigabe aus ~/.glyph-ui/web-scope.json nicht. Für Web-Anfragen fallen Treffer
+# aus nicht freigegebenen Sammlungen/Ordnern hier heraus (Desktop unverändert).
+_match_vault_entries_all = match_vault_entries
+_list_vault_dir_all = list_vault_dir
+
+
+def match_vault_entries(query, limit=16, min_score=70):
+    rows = _match_vault_entries_all(query, limit=limit, min_score=min_score)
+    from . import web_surface as _ws
+
+    if not _ws.is_web():
+        return rows
+    return [r for r in rows or [] if not _ws.denied((r or {}).get("path"))]
+
+
+def list_vault_dir(path="", limit=200, extensions=None):
+    out = _list_vault_dir_all(path, limit=limit, extensions=extensions)
+    from . import web_surface as _ws
+
+    if not _ws.is_web() or not isinstance(out, dict):
+        return out
+    entries = out.get("entries")
+    if isinstance(entries, list):
+        out = dict(out, entries=[e for e in entries if not _ws.denied((e or {}).get("path"))])
+    return out

@@ -641,6 +641,99 @@ def main():
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_bytes(self, data, ctype, fname):
+            from urllib.parse import quote as _q
+
+            ascii_name = fname.encode("ascii", "replace").decode("ascii").replace('"', "_")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header(
+                "Content-Disposition",
+                f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{_q(fname)}",
+            )
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _handle_vault_file_web(self, raw, params):
+            """Datei für glyph-ui.com: nur freigegebene Ordner, Inhalt dauerhaft geschwärzt.
+
+            Originaldateien (PDF/Office/Bilder) verlassen den Mac nicht: PDFs werden als
+            schlichte Text-PDF neu gesetzt (macOS cupsfilter), Office/Text als Text.
+            Scans ohne Textebene bleiben im Web leer.
+            """
+            import subprocess
+            import tempfile
+
+            from core import office_text, pdf_tools, pii_gate, vault_tools, web_surface
+
+            try:
+                config.reload_vault_paths()
+            except Exception:
+                pass
+            abs_p = vault_tools._resolve_vault_path(raw)
+            if not abs_p or not os.path.isfile(abs_p):
+                self._send(404, {"ok": False, "error": "Datei nicht gefunden"})
+                return
+            rel = vault_tools._rel_to_root(abs_p)
+            if (
+                vault_tools._is_blocked(rel)
+                or vault_tools._is_private(abs_p)
+                or not web_surface.path_allowed(abs_p)
+            ):
+                self._send(404, {"ok": False, "error": "nicht freigegeben"})
+                return
+            anon = pii_gate.anonymize
+            fmt = (params.get("format") or [""])[0].strip().lower()
+            low = abs_p.lower()
+            name = anon(os.path.basename(abs_p))
+            if low.endswith(".pdf"):
+                pages, err = pdf_tools.pdf_pages_text(abs_p)
+                pages = pii_gate.anonymize_obj(pages or [])
+                if fmt in ("pages", "text"):
+                    if err:
+                        self._send(200, {"ok": False, "error": anon(err), "pages": pages})
+                    else:
+                        self._send(200, {"ok": True, "pages": pages, "path": anon(rel)})
+                    return
+                body = "\f".join(str(p.get("text") or "") for p in pages if isinstance(p, dict))
+                head = "Textfassung (Namen und Firmen geschwärzt) — " + name + "\n\n"
+                with tempfile.TemporaryDirectory(prefix="glyph-web-") as tmp:
+                    src = os.path.join(tmp, "doc.txt")
+                    with open(src, "w", encoding="utf-8") as fh:
+                        fh.write(head + (body or "(Kein Text — vermutlich ein Scan.)"))
+                    try:
+                        proc = subprocess.run(
+                            ["/usr/sbin/cupsfilter", "-i", "text/plain", "-m", "application/pdf", src],
+                            capture_output=True,
+                            timeout=60,
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        self._send(503, {"ok": False, "error": f"Textfassung nicht erzeugbar: {e}"[:200]})
+                        return
+                if proc.returncode != 0 or not proc.stdout.startswith(b"%PDF"):
+                    self._send(503, {"ok": False, "error": "Textfassung nicht erzeugbar"})
+                    return
+                self._send_bytes(proc.stdout, "application/pdf", name)
+                return
+            if low.endswith((".doc", ".docx", ".xlsx", ".pptx", ".pptm")):
+                text, err = office_text.read_office(abs_p)
+            elif low.endswith((".md", ".txt", ".csv", ".json")):
+                err = None
+                try:
+                    with open(abs_p, "r", encoding="utf-8", errors="replace") as fh:
+                        text = fh.read(400000)
+                except Exception as e:  # noqa: BLE001
+                    text, err = "", str(e)[:200]
+            else:
+                self._send(403, {"ok": False, "error": "Im Web nicht verfügbar (nur Textdokumente)"})
+                return
+            text = anon(text or "")
+            if fmt == "text":
+                self._send(200, {"ok": not err, "text": text, "name": name, "error": anon(err) if err else None})
+                return
+            self._send_bytes(text.encode("utf-8"), "text/plain; charset=utf-8", name)
+
         def _handle_vault_file(self, qs):
             """Rohdatei aus dem Vault (PDF/Text) für das Anzeigefenster der UI.
 
@@ -654,6 +747,12 @@ def main():
             raw = (params.get("path") or [""])[0]
             if not raw:
                 self._send(400, {"ok": False, "error": "path fehlt"})
+                return
+            from core import web_surface
+            if web_surface.is_web_value((params.get("surface") or [""])[0]):
+                # glyph-ui.com: nie das Original, nur eine geschwärzte Textfassung.
+                with web_surface.activate("web"):
+                    self._handle_vault_file_web(raw, params)
                 return
             try:
                 config.reload_vault_paths()
@@ -1177,8 +1276,12 @@ def main():
                     self._send(400, {"error": err, "ok": False})
                     return
                 try:
-                    result = _handle_vault_find(payload)
-                    self._send(200, result)
+                    from core import pii_gate, web_surface
+                    web = web_surface.is_web_value((payload or {}).get("surface"))
+                    with web_surface.activate("web" if web else "desk"):
+                        result = _handle_vault_find(payload)
+                    # Web-Fläche: Trefferliste (Auszüge, Titel, Pfade) dauerhaft schwärzen.
+                    self._send(200, pii_gate.anonymize_obj(result) if web else result)
                 except BrokenPipeError:
                     return
                 except Exception as e:
@@ -1192,18 +1295,24 @@ def main():
                 if err:
                     self._send(400, {"error": err})
                     return
+                # Web-Fläche (glyph-ui.com): Antworten, Quellen und Schritte gehen
+                # dauerhaft geschwärzt raus; nur freigegebene Ordner (web_surface).
+                from core import pii_gate, web_surface
+                web = web_surface.is_web_value((payload or {}).get("surface"))
+                scrub = pii_gate.anonymize_obj if web else (lambda o: o)
                 try:
                     # Streaming-Modus (NDJSON): Client sendet explizit den Header —
                     # dann werden Stufen/Teil-Antworten live als JSON-Lines geflusht.
                     stream = (self.headers.get("Accept", "") == "application/x-ndjson")
                     if not stream:
-                        result = _handle_chat(payload)
+                        with web_surface.activate("web" if web else "desk"):
+                            result = _handle_chat(payload)
                         from core import usage_meter
                         snap = usage_meter.snapshot()
                         if isinstance(result, dict) and snap["total"] > 0:
                             result = {**result, "usage": snap}
                         # bei write-Tool ohne Freigabe -> 200 mit pending-Flag
-                        self._send(200, {"pending_confirmation": False, **result})
+                        self._send(200, scrub({"pending_confirmation": False, **result}))
                         return
                     # --- NDJSON-Stream ---
                     self.send_response(200)
@@ -1220,6 +1329,7 @@ def main():
                                 if snap["total"] > 0:
                                     obj = dict(obj)
                                     obj["usage"] = snap
+                            obj = scrub(obj)
                             line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
                             self.wfile.write(line)
                             self.wfile.flush()
@@ -1239,7 +1349,8 @@ def main():
                         except Exception:
                             pass
                     try:
-                        _handle_chat(payload, send=send)
+                        with web_surface.activate("web" if web else "desk"):
+                            _handle_chat(payload, send=send)
                     except Exception as e:
                         from core.tool_loop import ClientCancelled
                         if isinstance(e, ClientCancelled):
@@ -1253,7 +1364,7 @@ def main():
                         except Exception:
                             pass
                     else:
-                        self._send(500, {"error": str(e)})
+                        self._send(500, scrub({"error": str(e)}))
             else:
                 self._send(404, {"error": "Not found"})
 

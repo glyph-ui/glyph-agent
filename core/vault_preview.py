@@ -283,6 +283,11 @@ def preview_vault_hits(query, top_k=8, budget_s=None, now=None, folder=None):
         hits = list(fb.get("hits") or [])[:_MAX_HITS]
         fallback = fb.get("source")
         tried = list(fb.get("tried") or [])
+    # Web-Fläche (glyph-ui.com): letzte Sperre für nicht freigegebene Ordner.
+    from . import web_surface as _ws
+
+    if _ws.is_web():
+        hits = [h for h in hits if h.get("kind") == "web" or not _ws.denied(h.get("path"))]
     status = "success" if hits else (found.get("status") or "empty")
     return {
         "ok": True,

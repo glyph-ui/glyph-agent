@@ -1124,6 +1124,11 @@ def run(args):
     args = args or {}
     title = str(args.get("title") or "").strip()
     text = str(args.get("text") or args.get("content") or "").strip()
+    from . import pii_gate, web_surface
+
+    if web_surface.is_web():
+        # glyph-ui.com: die Datei selbst (docx/pdf) dauerhaft geschwärzt bauen.
+        title, text = pii_gate.anonymize(title), pii_gate.anonymize(text)
     fmt = _format(args.get("format") or args.get("kind") or "pdf")
     if fmt is None:
         return {"ok": False, "result": None, "error": "format ist pdf oder docx"}

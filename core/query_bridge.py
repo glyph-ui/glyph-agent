@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import config, llm, log
+from . import config, llm, log, pii_gate
 
 # --- Schalter (Env → config.py) --------------------------------------------
 ENABLED = bool(getattr(config, "SEARCH_BRIDGE", True))
@@ -381,7 +381,13 @@ def _is_local():
 def _chat(system, user):
     provider = _model_provider()
     if provider is not None:
-        return provider.chat(system, user, temperature=0.0, timeout=TIMEOUT)
+        if not pii_gate.enabled("agent", provider):
+            return provider.chat(system, user, temperature=0.0, timeout=TIMEOUT)
+        # PII-Gate wie in llm.chat: die Brücke sieht nur Platzhalter.
+        reply = provider.chat(
+            pii_gate.mask(system), pii_gate.mask(user), temperature=0.0, timeout=TIMEOUT
+        )
+        return pii_gate.unmask(reply)
     return llm.chat(system, user, temperature=0.0, kind="agent", timeout=TIMEOUT)
 
 

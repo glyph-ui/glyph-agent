@@ -100,6 +100,11 @@ def is_private_hit(path, names=None) -> bool:
     """
     if not path:
         return False
+    # Web-Fläche (glyph-ui.com): nur freigegebene Sammlungen/Ordner.
+    from . import web_surface as _ws
+
+    if _ws.denied(path):
+        return True
     if names is None:
         names = private_vault_names()
     p = str(path).replace("\\", "/")

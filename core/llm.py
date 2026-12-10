@@ -17,6 +17,7 @@ import contextvars
 import inspect
 from contextlib import contextmanager
 
+from . import log, pii_gate
 from .providers import factory
 
 # Job-Thread: Cloud-Hop, ohne den Chat-Singleton (oft local) umzuschalten.
@@ -114,13 +115,26 @@ def chat(system, user, temperature=0.3, num_ctx=8192, kind="agent", timeout=None
     Suchbrücke). Provider ohne `timeout`-Argument werden unverändert aufgerufen.
     """
     provider = get_provider(kind)
+    gate = pii_gate.enabled(kind, provider)
+    if gate:
+        # PII-Gate: Personendaten vor dem Cloud-Call schwärzen, Antwort lokal zurücksetzen.
+        stats = {}
+        system = pii_gate.mask(system, stats)
+        user = pii_gate.mask_payload(user, stats)
+        if stats:
+            log.log("pii_gate", kind=kind, **{k.lower(): v for k, v in stats.items()})
     if timeout is None:
-        return provider.chat(system, user, temperature, num_ctx)
-    if _accepts_timeout(provider):
-        return provider.chat(system, user, temperature, num_ctx, timeout=timeout)
-    return provider.chat(system, user, temperature, num_ctx)
+        reply = provider.chat(system, user, temperature, num_ctx)
+    elif _accepts_timeout(provider):
+        reply = provider.chat(system, user, temperature, num_ctx, timeout=timeout)
+    else:
+        reply = provider.chat(system, user, temperature, num_ctx)
+    return pii_gate.unmask(reply) if gate else reply
 
 
 def generate(prompt, temperature=0.3, num_ctx=8192, kind="agent"):
     """Freier Generierungs-Aufruf an den aktiven Provider. Liefert str."""
-    return get_provider(kind).generate(prompt, temperature, num_ctx)
+    provider = get_provider(kind)
+    if not pii_gate.enabled(kind, provider):
+        return provider.generate(prompt, temperature, num_ctx)
+    return pii_gate.unmask(provider.generate(pii_gate.mask(prompt), temperature, num_ctx))
