@@ -167,6 +167,12 @@ class AnonymizeTests(unittest.TestCase):
         text = "Der AG muss unterweisen; Pflichten des AG nach ArbSchG."
         self.assertEqual(pii_gate.anonymize(text), text)
 
+    def test_firm_edge_cases(self):
+        self.assertEqual(pii_gate.anonymize("§ 45 SGB X. Der AG muss unterweisen."), "§ 45 SGB X. Der AG muss unterweisen.")
+        for text, leak in (("Beispiel & Söhne GmbH", "Beispiel"), ("Muster und Partner mbB", "Muster"),
+                           ("Beispiel UG (haftungsbeschränkt)", "Beispiel")):
+            self.assertNotIn(leak, pii_gate.anonymize(text))
+
     def test_url_encoded_names(self):
         out = pii_gate.anonymize("/api/vault/file?path=V%2FAudit%20Muster%20Bau%20GmbH.pdf")
         self.assertNotIn("Muster", out)

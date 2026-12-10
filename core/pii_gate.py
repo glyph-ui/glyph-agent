@@ -73,17 +73,20 @@ _PERSON_RE = re.compile(
 )
 
 # Firmen mit Rechtsform: bis zu fünf Wörter vor GmbH/AG/KG/… („Muster Bau GmbH & Co. KG“).
-_FIRM_WORD = r"(?:[A-ZÄÖÜ0-9][\w.&'’+-]*|&|und)"
+_FIRM_WORD = (
+    r"(?!(?:GmbH|gGmbH|PartG|mbB|mbH|AG|KGaA|KG|OHG|GbR|UG|SE|eG|Co\.?)(?![\w.]))"
+    r"(?:[A-ZÄÖÜ0-9][\w.&'’+-]*|&|und)"
+)
 _FIRM_RE = re.compile(
     r"(?<![\w])(" + _FIRM_WORD + r"(?:\s+" + _FIRM_WORD + r"){0,4})\s+"
-    r"(GmbH\s*&\s*Co\.?\s*KG|gGmbH|GmbH|mbH|AG|KGaA|KG|OHG|GbR"
+    r"(GmbH\s*&\s*Co\.?\s*KG|gGmbH|GmbH|PartG(?:\s*mbB)?|mbB|mbH|AG|KGaA|KG|OHG|GbR"
     r"|UG(?:\s*\(haftungsbeschränkt\))?|e\.\s?V\.|eG|SE|Ltd\.?|Inc\.?|S\.A\.|B\.V\.)(?![\w])"
 )
 # Satzanfänge, die keine Firma sind: „Der AG“ (= Arbeitgeber), „Die SE“, „Für Muster GmbH“.
 _FIRM_LEAD_SKIP = frozenset(
     "der die das den dem des ein eine einer eines einem einen jeder jede jedes "
     "dieser diese dieses unser unsere ihr ihre sein seine laut gemäß gemaess für fuer "
-    "bei von vom mit nach durch an am zu zum zur und & auch".split()
+    "bei von vom mit nach durch an am zu zum zur auch".split()
 )
 
 _PLACEHOLDER_RE = re.compile(r"\[(PERSON|EMAIL|TEL|IBAN|FIRMA|GEHEIM)_(\d+)\]", re.IGNORECASE)
@@ -190,15 +193,22 @@ def mask(text, stats: dict | None = None):
     out = sub("FIRMA", _FIRM_TOKEN_RE, out)
 
     def firm(m):
-        words = m.group(1).split()
-        lead = []
-        while words and words[0].lower() in _FIRM_LEAD_SKIP:
-            lead.append(words.pop(0))
-        if not words:
+        # Firmenname = Wörter direkt vor der Rechtsform. Schnitt nach Artikel/
+        # Präposition oder Satzende („§ 45 SGB X. Der AG“ ist keine Firma).
+        spans = list(re.finditer(r"\S+", m.group(1)))
+        cut = 0
+        for i, w in enumerate(spans):
+            word = w.group(0)
+            if word.lower() in _FIRM_LEAD_SKIP or word.endswith((".", ":", ";", ",")):
+                cut = i + 1
+        while cut < len(spans) and spans[cut].group(0).lower() in ("und", "&"):
+            cut += 1  # „… und Muster GmbH“: Verbindungswort gehört nicht zum Namen
+        if cut >= len(spans):
             return m.group(0)  # „Der AG“ = Arbeitgeber, keine Firma
+        start = spans[cut].start()
         stats["FIRMA"] = stats.get("FIRMA", 0) + 1
-        name = " ".join(words) + " " + m.group(2)
-        return (" ".join(lead) + " " if lead else "") + _placeholder("FIRMA", name)
+        name = m.group(1)[start:] + " " + m.group(2)
+        return m.group(0)[:start] + _placeholder("FIRMA", name)
     out = _FIRM_RE.sub(firm, out)
 
     def person(m):
