@@ -53,6 +53,10 @@ class DirectProvider(OpenRouterProvider):
             or "https://openrouter.ai/api/v1"
         )
         self._or_key = os.environ.get("OPENROUTER_API_KEY", "")
+        # Hat beim letzten Aufruf das Ersatzmodell geantwortet? None = noch kein
+        # Aufruf. last_used sagt nur den Hop: ein Hauptmodell über OpenRouter
+        # (kostenlose Modelle) ist auch „openrouter“ und galt bisher als Fallback.
+        self.used_fallback = None
 
     @property
     def provider_name(self):
@@ -60,9 +64,9 @@ class DirectProvider(OpenRouterProvider):
 
     @property
     def model_name(self):
-        if self.last_used == "openrouter":
+        if self.used_fallback is True:
             return self.fallback_model or self.model
-        if self.last_used == "direct":
+        if self.used_fallback is False:
             return self.model
         if self.fallback_model and self.fallback_model != self.model:
             return f"{self.model} → {self.fallback_model}"
@@ -103,6 +107,7 @@ class DirectProvider(OpenRouterProvider):
                     )
                 self.last_used = hop
                 self._active_model = primary
+                self.used_fallback = False
                 return text
             except Exception as e1:
                 last_err = e1
@@ -140,4 +145,5 @@ class DirectProvider(OpenRouterProvider):
             ) from last_err
         self.last_used = fb_hop
         self._active_model = fb
+        self.used_fallback = True
         return text

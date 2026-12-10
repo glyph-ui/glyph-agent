@@ -161,7 +161,9 @@ def _build_trace(tool_calls, tool_results=None, fallback_used=None, steps=None, 
         # Free-Modell hinter Luna = sichtbarer Fallback (kein lokaler Chat).
         pname = getattr(provider, "provider_name", "")
         if pname == "direct":
-            fallback_used = last not in (None, "direct")
+            # Nur das Ersatzmodell zählt — nicht der Hop. Ein Hauptmodell über
+            # OpenRouter zeigte sonst bei jeder Antwort „Fallback aktiv“.
+            fallback_used = getattr(provider, "used_fallback", None) is True
         else:
             fallback_used = bool(last == "openrouter:free")
     # Ergebnis-Längen aus tool_results (volles Ergebnis), nicht aus tool_calls (nur meta).

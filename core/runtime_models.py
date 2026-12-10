@@ -300,6 +300,8 @@ def apply_models(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             p._active_model = primary
         if hasattr(p, "last_used"):
             p.last_used = None
+        if hasattr(p, "used_fallback"):
+            p.used_fallback = None
 
     # Code-Singleton (falls schon erzeugt) ebenfalls aktualisieren
     try:
@@ -311,6 +313,8 @@ def apply_models(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
                 pc._active_model = code_primary
             if hasattr(pc, "last_used"):
                 pc.last_used = None
+            if hasattr(pc, "used_fallback"):
+                pc.used_fallback = None
     except Exception:
         pass
 
