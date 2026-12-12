@@ -455,12 +455,22 @@ def _extra_primary_links(answer, known_keys, limit=3):
         if len(found) >= limit:
             break
     if not found:
-        return []
+        return [], []
     from concurrent.futures import ThreadPoolExecutor
 
     with ThreadPoolExecutor(max_workers=len(found)) as pool:
         ok = list(pool.map(lambda f: _url_reachable(f["url"]), found))
-    return [f for f, good in zip(found, ok) if good]
+    good = [f for f, alive in zip(found, ok) if alive]
+    dead = [f["url"] for f, alive in zip(found, ok) if not alive]
+    return good, dead
+
+
+def _unlink(answer, urls):
+    """Markdown-Links auf `urls` durch ihren Linktext ersetzen."""
+    out = str(answer or "")
+    for url in urls:
+        out = re.sub(r"\[([^\[\]\n]{1,160})\]\(" + re.escape(url) + r"\)", r"\1", out)
+    return out
 
 
 def _url_reachable(url, timeout=3):
@@ -560,7 +570,13 @@ def _focus_sources(result):
         keep = [by_key[k] for k in cited if k in by_key]
         # Primärquelle nur im Text verlinkt (§ 6 GefStoffV, Retest 2026-12-12):
         # auch unter die Antwort, wenn der Link erreichbar ist.
-        keep += _extra_primary_links(answer, set(by_key))
+        extra, dead = _extra_primary_links(answer, set(by_key))
+        keep += extra
+        if dead:
+            # Vom Modell geratener Pfad („geffstoffv_2010“, Retest 2026-12-12):
+            # Linktext bleibt, toter Link fällt weg.
+            answer = _unlink(answer, dead)
+            result["answer"] = answer
         if not keep:
             # Ohne Links: Quelle gilt als genutzt, wenn die Antwort ihre Domain
             # („coredinate.de“) oder ihr Regelwerk („ASR A2.2“) nennt.

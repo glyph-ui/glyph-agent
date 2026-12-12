@@ -180,10 +180,17 @@ class RetestPunkt3Und4Tests(unittest.TestCase):
         self.assertEqual(web["count"], 2)
 
     def test_unreachable_inline_link_stays_out(self):
+        result = {
+            "answer": "Nach [§ 6 GefStoffV](https://www.gesetze-im-internet.de/geffstoffv_2010/__6.html) "
+                      "und [TRGS 400](https://www.baua.de/TRGS-400).",
+            "trace": {"sources": {"web": {"count": 1, "items": ["https://www.baua.de/TRGS-400"],
+                      "files": [{"url": "https://www.baua.de/TRGS-400", "title": "TRGS 400"}]}}},
+        }
         with mock.patch.object(tool_loop, "_url_reachable", return_value=False):
-            extra = tool_loop._extra_primary_links(
-                "[§ 99 X](https://www.gesetze-im-internet.de/x/__99.html)", set())
-        self.assertEqual(extra, [])
+            tool_loop._focus_sources(result)
+        self.assertEqual(result["trace"]["sources"]["web"]["items"], ["https://www.baua.de/TRGS-400"])
+        self.assertEqual(result["answer"],
+                         "Nach § 6 GefStoffV und [TRGS 400](https://www.baua.de/TRGS-400).")
 
     def test_vault_hits_get_kind(self):
         vault = {
