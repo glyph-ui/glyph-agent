@@ -2920,14 +2920,17 @@ def _is_ask_to_read(text):
         return True
     if "welche datei soll" in t:
         return True
-    if ".pdf" in t and any(
-        p in t for p in ("soll ich", "sollte ich", "oeffnen", "lesen?")
-    ):
-        return True
-    if "soll ich" in t and any(
-        p in t for p in ("oeffnen", "lesen", "laden", "die datei", "das pdf")
-    ):
-        return True
+    # Nur echte Rückfragen zählen: ein Fragesatz mit „soll ich“ und einem
+    # Lese-Verb. Ein Angebot am Ende einer fertigen Antwort („Soll ich daraus
+    # eine Checkliste erstellen?“) oder „Zum Öffnen tippe …“ ist keine —
+    # sonst ersetzt der Rohtext-Fallback eine vollständige Antwort.
+    for q in re.split(r"(?<=[.!?])\s+|\n", t):
+        if "?" not in q:
+            continue
+        if not any(p in q for p in ("soll ich", "sollte ich")):
+            continue
+        if any(p in q for p in ("oeffnen", "lesen", "laden", "durchsehen")):
+            return True
     return False
 
 

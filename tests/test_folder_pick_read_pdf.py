@@ -430,6 +430,12 @@ class AskToReadBlockedTests(unittest.TestCase):
         self.assertTrue(tool_loop._is_ask_to_read("Soll ich die Datei 016_Krane.pdf lesen?"))
         self.assertFalse(tool_loop._is_ask_to_read(ANSWER))
         self.assertFalse(tool_loop._is_ask_to_read("Welche Dateien liegen im Eingang?"))
+        # Angebot am Ende einer fertigen Antwort ist keine Rückfrage.
+        done = ("Im Vault liegt /A/08_checkliste_Brandschutz.pdf mit 17 Prüfpunkten.\n\n"
+                "Soll ich daraus eine Checkliste für deine Werkstatt erstellen?")
+        self.assertFalse(tool_loop._is_ask_to_read(done))
+        self.assertFalse(tool_loop._is_ask_to_read("Laut /A/x.pdf gilt … Zum Öffnen tippe auf den Knopf."))
+        self.assertTrue(tool_loop._is_ask_to_read("Ich habe 3 PDFs gefunden. Soll ich die erste davon lesen?"))
 
     def test_read_pdf_ohne_text_faellt_auf_index_excerpt_zurueck(self):
         """Meldung 2026-10-09: Scheel-Schrank-PDF lieferte nur den Dateinamen.
