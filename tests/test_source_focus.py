@@ -125,3 +125,26 @@ class NamedSourceTests(unittest.TestCase):
         urls = [f["url"] for f in r["trace"]["sources"]["web"]["files"]]
         self.assertEqual(len(urls), 3)
         self.assertNotIn("https://portal.example/arbeitshilfen", urls)
+
+
+class InlineTextTests(unittest.TestCase):
+    """V9: Exa-Volltext wiederverwenden statt die Seite erneut abzurufen."""
+
+    def test_inline_text_skips_fetch_and_is_stripped(self):
+        from core import web
+        rows = [{"title": "A", "url": "https://a.de/x", "_text": "Kopf " + "Brandschutz " * 400},
+                {"title": "B", "url": "https://b.de/y"}]
+        with mock.patch.object(web, "fetch_tinyfish", return_value="B-Text") as f:
+            out = web._attach_contents(rows, 2, "Brandschutz")
+        f.assert_called_once()  # nur B wird abgerufen
+        self.assertTrue(all("_text" not in r for r in out))
+        self.assertIn("Brandschutz", out[0]["text"])
+        self.assertEqual(out[1]["text"], "B-Text")
+
+    def test_dedupe_keeps_inline_text_of_duplicate(self):
+        from core import web
+        rows = [{"title": "T", "url": "https://www.a.de/x"},
+                {"title": "E", "url": "https://a.de/x", "_text": "voll"}]
+        out = web._dedupe_rows(rows)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["_text"], "voll")

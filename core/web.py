@@ -80,6 +80,10 @@ def search_exa(query, count=5, start_published_date=None, include_domains=None):
         }
         if r.get("publishedDate"):
             row["published"] = str(r.get("publishedDate"))[:10]
+        # Volltext kommt mit der Suche schon mit — intern behalten, damit
+        # _attach_contents die Seite nicht ein zweites Mal abruft (V9).
+        if len(str(r.get("text") or "")) >= _INLINE_TEXT_MIN:
+            row["_text"] = str(r["text"])
         results.append(row)
     return results
 
@@ -221,7 +225,9 @@ TOP_TEXT_CHARS = 8000
 # Aufgefüllt werden nur die relevantesten Treffer einer Suche.
 TOP_TEXT_ROWS = 2
 # Ein hänger Fetch darf die Suche nicht blockieren.
-TOP_TEXT_TIMEOUT = 12
+TOP_TEXT_TIMEOUT = 8
+# Ab so vielen Zeichen gilt der mitgelieferte Exa-Text als Volltext.
+_INLINE_TEXT_MIN = 1500
 
 
 def web_search(query, count=5, source="both", include_domains=None, attach_top=TOP_TEXT_ROWS):
@@ -242,7 +248,7 @@ def web_search(query, count=5, source="both", include_domains=None, attach_top=T
     if src not in ("exa", "tinyfish", "both"):
         src = "both"
     if include_domains:
-        return _search_sources(query, count, src, include_domains)
+        return [_without_inline(r) for r in _search_sources(query, count, src, include_domains)]
     ranked = _search_ranked(query, count, src)
     return _attach_contents(ranked, attach_top, query)
 
@@ -347,9 +353,11 @@ def _attach_contents(rows, top, query=""):
         top = 0
     targets = [r for r in (rows or [])[:top] if isinstance(r, dict) and r.get("url")]
     if not targets:
-        return rows
+        return [_without_inline(r) for r in rows or []]
 
     def _fetch(row):
+        if row.get("_text"):
+            return str(row["_text"])
         try:
             raw = fetch_tinyfish(row["url"], "markdown", timeout=TOP_TEXT_TIMEOUT)
         except Exception:
@@ -361,7 +369,7 @@ def _attach_contents(rows, top, query=""):
     text_by_row = {id(r): t for r, t in zip(targets, texts)}
     out = []
     for row in rows:
-        item = dict(row)
+        item = _without_inline(row)
         text = text_by_row.get(id(row))
         if text:
             part, cut = _relevant_window(text, query, TOP_TEXT_CHARS)
@@ -371,6 +379,15 @@ def _attach_contents(rows, top, query=""):
                 item["gekuerzt"] = True
         out.append(item)
     return out
+
+
+def _without_inline(row):
+    """Internen Exa-Volltext nie ins Modell-Kontext durchreichen."""
+    if not isinstance(row, dict):
+        return row
+    item = dict(row)
+    item.pop("_text", None)
+    return item
 
 
 def _as_text(raw):
@@ -436,6 +453,10 @@ def _dedupe_rows(rows):
         url = _norm_url(row.get("url"))
         key = canonical_url(url)
         if not url or key in seen:
+            if url and row.get("_text"):
+                for kept in out:
+                    if canonical_url(kept["url"]) == key and not kept.get("_text"):
+                        kept["_text"] = row["_text"]
             continue
         seen.add(key)
         item = dict(row)
