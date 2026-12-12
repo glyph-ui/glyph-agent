@@ -35,6 +35,15 @@ LEGAL_SUBSTRINGS = (
     "audit", "gepruf", "geprüf", "sicherheitsdatenblatt", "gefahrdung",
     "gefährdung", "arbeitssicherheit", "konformität", "konformitat",
     "compliance",
+    # HSEQ-Themen ohne Rechtswort in der Frage (Testbericht 2026-12-12, V1:
+    # „Checkliste Brandschutzbegehung“ lief ohne Amtssuche).
+    "brandschutz", "feuerlösch", "feuerlosch", "flucht- und rettung",
+    "rettungsweg", "fluchtweg", "explosionsschutz", "betriebsmittel",
+    "unterweis", "betriebsanweisung", "ersthelfer", "erste hilfe",
+    "sicherheitsbeauftrag", "fachkraft für arbeitssicherheit", "asig",
+    "brandschutzbeauftrag", "gefahrgut", "immissionsschutz", "lärmschutz",
+    "arbeitsstätte", "arbeitsstatte", "arbeitsmedizin", "vorsorge",
+    "persönliche schutzausrüstung", "schutzausrüstung", "elektrofachkraft",
 )
 LEGAL_WORDS = (
     "din", "iso", "norm", "normen", "dguv", "asr", "trgs", "trbs", "bgr",

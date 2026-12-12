@@ -16,6 +16,7 @@ nicht fest im Code.
 """
 import json
 import os
+import re
 import socket
 import time
 import urllib.request
@@ -72,11 +73,14 @@ def search_exa(query, count=5, start_published_date=None, include_domains=None):
             snip = " ".join(r["highlights"][:2])
         if not snip and r.get("text"):
             snip = r["text"][:300]
-        results.append({
+        row = {
             "title": r.get("title", ""),
             "url": r.get("url", ""),
             "snippet": snip[:400],
-        })
+        }
+        if r.get("publishedDate"):
+            row["published"] = str(r.get("publishedDate"))[:10]
+        results.append(row)
     return results
 
 
@@ -240,7 +244,7 @@ def web_search(query, count=5, source="both", include_domains=None, attach_top=T
     if include_domains:
         return _search_sources(query, count, src, include_domains)
     ranked = _search_ranked(query, count, src)
-    return _attach_contents(ranked, attach_top)
+    return _attach_contents(ranked, attach_top, query)
 
 
 def _search_sources(query, count, src, include_domains):
@@ -265,29 +269,77 @@ def _search_ranked(query, count, src):
     erhalten, landen aber hinter jedem passenden Treffer.
     """
     from .research import is_legal_query
-    from .source_rank import annotate, preferred_domains, rank_key, relevance
+    from .source_rank import (
+        annotate, dedupe_sources, doc_year, preferred_domains,
+        primary_domains_for, rank_key, relevance, source_kind,
+    )
 
     names = ("exa", "tinyfish") if src == "both" else (src,)
     passes = [None]
     if is_legal_query(query):
         passes.append(preferred_domains())
+        # Genannte Regelwerke gezielt auf ihrer Primärdomain suchen (V1):
+        # ASR/TRGS → baua.de, DGUV → dguv.de, § / Gesetzeskürzel → Gesetzestext.
+        targeted = primary_domains_for(query)
+        if targeted:
+            passes.append(targeted)
     buckets = _gather(query, count, names, passes)
     flat = []
-    for name in names:
-        for idx in range(len(passes)):
+    # Gezielte und amtliche Durchgänge zuerst: bei Doppelten bleibt die
+    # amtliche Fassung stehen, nicht der Spiegel auf einer Ratgeberseite.
+    for idx in reversed(range(len(passes))):
+        for name in names:
             flat.extend(buckets.get((name, idx)) or [])
-    deduped = _dedupe_rows(flat)
+    deduped = dedupe_sources(_dedupe_rows(flat))
     ranked = []
     for row in deduped:
         item = annotate(row)
         if isinstance(item, dict):
             item["relevance"] = relevance(query, item)
+            item["quelle"] = source_kind(item)
+            year = doc_year(item)
+            if year:
+                item["stand"] = year
         ranked.append(item)
     ranked.sort(key=lambda r: rank_key(query, r))
     return ranked[:count]
 
 
-def _attach_contents(rows, top):
+def _relevant_window(text, query, size):
+    """Den zur Frage passenden Abschnitt statt des Dokumentanfangs (V4).
+
+    Lange Regelwerke (TRGS 400, DGUV 205-003) beginnen mit Inhaltsverzeichnis
+    und Vorwort; die ersten `size` Zeichen enthielten die gefragten Angaben
+    nicht. Kopf (Titel, Stand) bleibt, dazu das Fenster mit den meisten
+    Suchbegriffen.
+    """
+    if len(text) <= size:
+        return text, False
+    from .source_rank import _fold, query_terms
+
+    terms = query_terms(query)
+    head = text[:1500]
+    body_size = max(1000, size - len(head) - 40)
+    if not terms:
+        return text[:size], True
+    low = _fold(text)
+    hits = sorted(m.start() for t in terms for m in re.finditer(re.escape(t), low))
+    if not hits:
+        return text[:size], True
+    best_start, best_n, j = 0, -1, 0
+    for i, pos in enumerate(hits):
+        while hits[j] < pos - body_size // 4:
+            j += 1
+        # Fenster beginnt kurz vor dem ersten Treffer der Häufung.
+        start = max(1500, hits[j] - 200)
+        n = sum(1 for h in hits if start <= h < start + body_size)
+        if n > best_n:
+            best_start, best_n = start, n
+    window = text[best_start:best_start + body_size]
+    return f"{head}\n[…]\n{window}", True
+
+
+def _attach_contents(rows, top, query=""):
     """Volltext der `top` relevantesten Treffer nachladen (TinyFish Fetch)."""
     try:
         top = int(top)
@@ -312,7 +364,11 @@ def _attach_contents(rows, top):
         item = dict(row)
         text = text_by_row.get(id(row))
         if text:
-            item["text"] = text[:TOP_TEXT_CHARS]
+            part, cut = _relevant_window(text, query, TOP_TEXT_CHARS)
+            item["text"] = part
+            if cut:
+                # Modell soll wissen, dass mehr da ist (BrowseUrl gezielt).
+                item["gekuerzt"] = True
         out.append(item)
     return out
 
@@ -370,15 +426,18 @@ def _merge_search_rows(exa_rows, tinyfish_rows, count=5):
 
 
 def _dedupe_rows(rows):
+    from .source_rank import canonical_url
+
     seen = set()
     out = []
     for row in rows or []:
         if not isinstance(row, dict):
             continue
         url = _norm_url(row.get("url"))
-        if not url or url in seen:
+        key = canonical_url(url)
+        if not url or key in seen:
             continue
-        seen.add(url)
+        seen.add(key)
         item = dict(row)
         item["url"] = url
         out.append(item)

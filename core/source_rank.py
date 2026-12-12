@@ -39,6 +39,24 @@ _EXACT = {
     "gesetze-bayern.de": (2, "behoerde"),
     "landesrecht-bw.de": (2, "behoerde"),
     "gesetze.berlin.de": (2, "behoerde"),
+    # Berufsgenossenschaften und Unfallkassen (Testbericht 2026-12-12, V1:
+    # „Berufsgenossenschaften deutlich über kommerzielle Anbieter“).
+    "vbg.de": (3, "erlaeuterung"),
+    "bgn.de": (3, "erlaeuterung"),
+    "bgn-branchenwissen.de": (3, "erlaeuterung"),
+    "bghm.de": (3, "erlaeuterung"),
+    "bgbau.de": (3, "erlaeuterung"),
+    "bgetem.de": (3, "erlaeuterung"),
+    "bgrci.de": (3, "erlaeuterung"),
+    "bgw-online.de": (3, "erlaeuterung"),
+    "bg-verkehr.de": (3, "erlaeuterung"),
+    "bghw.de": (3, "erlaeuterung"),
+    "bgq.de": (3, "erlaeuterung"),
+    "svlfg.de": (3, "erlaeuterung"),
+    "uv-bund-bahn.de": (3, "erlaeuterung"),
+    "unfallkasse-nrw.de": (3, "erlaeuterung"),
+    "ukbw.de": (3, "erlaeuterung"),
+    "kuvb.de": (3, "erlaeuterung"),
     "din.de": (3, "norm"),
     "beuth.de": (3, "norm"),
     "iso.org": (3, "norm"),
@@ -218,9 +236,186 @@ def relevance(query, row):
     return round(hits / (4.0 * len(terms)), 3)
 
 
+# Vorsprung amtlicher Quellen (Testbericht 2026-12-12, V1): Bei passender
+# Relevanz schlägt die Primärquelle den Ratgeber, statt nur den Gleichstand zu
+# brechen. Unter RELEVANCE_FLOOR gibt es keinen Bonus — sonst stünden zu
+# „test“ wieder die Testverordnung und DGUV-Testseiten oben.
+RELEVANCE_FLOOR = 0.25
+_BAND_BONUS = {0: 0.30, 1: 0.25, 2: 0.20, 3: 0.15, 4: 0.0, 5: -0.10}
+
+
+def score(query, row):
+    """Relevanz plus Vorsprung der Quellen-Stufe (nur ab RELEVANCE_FLOOR)."""
+    rel = relevance(query, row)
+    bonus = _BAND_BONUS.get(band(row), 0.0)
+    if rel < RELEVANCE_FLOOR and bonus > 0:
+        bonus = 0.0
+    return round(rel + bonus, 3)
+
+
 def rank_key(query, row):
-    """Sortierschlüssel: Relevanz zuerst, Stufe bricht den Gleichstand."""
-    return (-relevance(query, row), band(row))
+    """Sortierschlüssel: Score (Relevanz + Stufen-Vorsprung), dann Stufe."""
+    return (-score(query, row), band(row))
+
+
+def source_kind(row):
+    """„amtlich“ (Gesetz, Behörde, Norm, DGUV), „sekundär“ (alles andere)."""
+    if not isinstance(row, dict):
+        return "sekundär"
+    stufe = row.get("stufe")
+    if isinstance(stufe, int) and 1 <= stufe <= 4:
+        return "amtlich"
+    return "sekundär"
+
+
+# --- Kanonische URL, Regelwerk, Fassung (V2) --------------------------------
+_TRACKING_PARAMS = re.compile(
+    r"^(utm_[a-z]+|gclid|fbclid|msclkid|mc_cid|mc_eid|_hs[a-z]+|ref|ref_src|"
+    r"jsessionid|phpsessid|sid|sessionid|session_id|cid)$",
+    re.I,
+)
+_PATH_SESSION = re.compile(r";(jsessionid|phpsessid|sid)=[^/?#]*", re.I)
+
+
+def canonical_url(url):
+    """Vergleichsschlüssel: https, ohne www., ohne Tracking/Session, ohne #."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        p = urllib.parse.urlparse(raw)
+    except Exception:
+        return raw.lower()
+    if not p.netloc:
+        return raw.lower()
+    host = p.netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    path = _PATH_SESSION.sub("", p.path or "").rstrip("/")
+    params = [
+        (k, v) for k, v in urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+        if not _TRACKING_PARAMS.match(k)
+    ]
+    query = urllib.parse.urlencode(sorted(params))
+    return f"https://{host}{path}" + (f"?{query}" if query else "")
+
+
+_REG_RE = re.compile(
+    r"\b(?P<kind>TRGS|TRBS|TRBA|TRLV|ASR|ASI|AMR|BGV|BGR|BGI|DGUV(?:[\s-]+"
+    r"(?:Vorschrift|Regel|Information|Grundsatz|V|R|I|G))?)[\s\-]*"
+    r"(?P<num>A?\d+(?:[.\-]\d+)*)",
+    re.I,
+)
+_REG_KIND = {"v": "vorschrift", "r": "regel", "i": "information", "g": "grundsatz"}
+
+
+def regulation_id(text):
+    """Erstes Regelwerk im Text als Schlüssel („dguv-information-205-003“)."""
+    m = _REG_RE.search(_fold(text).replace("_", " "))
+    if not m:
+        return ""
+    kind = re.sub(r"[\s-]+", " ", m.group("kind").strip().lower())
+    parts = kind.split(" ")
+    if parts[0] == "dguv" and len(parts) > 1:
+        parts[1] = _REG_KIND.get(parts[1], parts[1])
+    num = m.group("num").lower().replace(".", "-")
+    return "-".join(parts + [num])
+
+
+_YEAR_RE = re.compile(r"(?<!\d)(19[89]\d|20[0-4]\d)(?!\d)")
+
+
+def doc_year(row):
+    """Jahr der Fassung, falls erkennbar (Datum, Titel „Stand 2020“, URL)."""
+    if not isinstance(row, dict):
+        return None
+    pub = str(row.get("published") or "")
+    m = _YEAR_RE.search(pub)
+    if m:
+        return int(m.group(1))
+    for field in ("title", "url"):
+        years = [int(y) for y in _YEAR_RE.findall(str(row.get(field) or ""))]
+        if years:
+            return max(years)
+    return None
+
+
+def dedupe_sources(rows):
+    """Ein Dokument nur einmal (V2).
+
+    1. Gleiche kanonische URL (www, Tracking, Session) → erster Treffer bleibt.
+    2. Gleiches Regelwerk auf demselben Host (TRGS 400 dreifach, DGUV 205-003
+       in Fassung 2014 und 2020) → die neueste Fassung bleibt, an der Stelle
+       des ersten Treffers.
+    3. Gleicher Titel auf demselben Host → erster Treffer bleibt.
+    """
+    out = []
+    by_url, by_reg, by_title = {}, {}, {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        key = canonical_url(row.get("url"))
+        if not key or key in by_url:
+            continue
+        host = _host(row.get("url"))
+        reg = regulation_id(f"{row.get('title') or ''} {row.get('url') or ''}")
+        title = re.sub(r"\W+", " ", _fold(row.get("title"))).strip()
+        rkey = (host, reg) if reg else None
+        tkey = (host, title) if len(title) >= 12 else None
+        hit = None
+        if rkey and rkey in by_reg:
+            hit = by_reg[rkey]
+        elif tkey and tkey in by_title:
+            hit = by_title[tkey]
+        by_url[key] = True
+        if hit is not None:
+            if _newer(row, out[hit]):
+                out[hit] = dict(row)
+            continue
+        idx = len(out)
+        out.append(dict(row))
+        if rkey:
+            by_reg[rkey] = idx
+        if tkey:
+            by_title[tkey] = idx
+    return out
+
+
+def _newer(row, old):
+    """True: `row` ist die aktuellere Fassung als `old`.
+
+    Mit Jahr gegen älteres Jahr gewinnt das neuere. Ohne Jahr gegen eine
+    datierte Fassung gewinnt die undatierte — das ist meist die aktuelle
+    Übersichtsseite, die datierte das Archiv („205-003_2014.pdf“).
+    """
+    new_y, old_y = doc_year(row), doc_year(old)
+    if new_y and old_y:
+        return new_y > old_y
+    return bool(old_y and not new_y)
+
+
+# Regelwerk → Primärdomain für die gezielte Zusatzsuche (V1).
+def primary_domains_for(query):
+    """Hosts, auf denen die in der Frage genannten Regelwerke amtlich stehen."""
+    q = str(query or "")
+    low = _fold(q)
+    hosts = []
+
+    def add(h):
+        if h not in hosts:
+            hosts.append(h)
+
+    if re.search(r"\b(asr|trgs|trbs|trba|amr|trlv)\b", low):
+        add("baua.de")
+    if re.search(r"\b(dguv|bgv|bgr|bgi)\b", low):
+        add("dguv.de")
+    if "§" in q or re.search(
+        r"\b(arbschg|asig|gefstoffv|betrsichv|arbstattv|arbstättv|chemg|bimschg|"
+        r"krwg|whg|sgb|jarbschg|muschg|arbzg|baustellv|lasthandhabv|pskv|"
+        r"lärmvibrationsarbschv|larmvibrationsarbschv|ostrv)\b", low
+    ):
+        add("gesetze-im-internet.de")
+    return hosts
 
 
 

@@ -225,3 +225,73 @@ class TopVolltextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourceDisciplineTests(unittest.TestCase):
+    """Testbericht 2026-12-12 „Verbesserungen verifizieren“: V1, V2."""
+
+    def test_canonical_url_ignores_www_tracking_session(self):
+        a = source_rank.canonical_url("https://www.baua.de/DE/TRGS-400.html?utm_source=x&id=3#top")
+        b = source_rank.canonical_url("http://baua.de/DE/TRGS-400.html;jsessionid=AB12?id=3")
+        self.assertEqual(a, b)
+
+    def test_regulation_id(self):
+        self.assertEqual(source_rank.regulation_id("DGUV Information 205-003 Aufgaben"),
+                         "dguv-information-205-003")
+        self.assertEqual(source_rank.regulation_id("Technische Regel TRGS 400"), "trgs-400")
+        self.assertEqual(source_rank.regulation_id("ASR A2.2 Maßnahmen gegen Brände"), "asr-a2-2")
+        self.assertEqual(source_rank.regulation_id("Feuerlöscher richtig prüfen"), "")
+
+    def test_dedupe_keeps_one_document_and_newest_edition(self):
+        rows = [
+            {"title": "DGUV Information 205-003", "url": "https://publikationen.dguv.de/regelwerk/3872"},
+            {"title": "DGUV Information 205-003 (2014)", "url": "https://publikationen.dguv.de/media/205-003_2014.pdf"},
+            {"title": "TRGS 400", "url": "https://www.baua.de/t400.pdf?__blob=publicationFile&v=1"},
+            {"title": "TRGS 400", "url": "https://www.baua.de/t400"},
+            {"title": "TRGS 400 erklärt", "url": "https://ratgeber.example/trgs-400"},
+        ]
+        out = source_rank.dedupe_sources(rows)
+        urls = [r["url"] for r in out]
+        self.assertEqual(len(out), 3)
+        self.assertIn("https://publikationen.dguv.de/regelwerk/3872", urls)
+        self.assertNotIn("https://publikationen.dguv.de/media/205-003_2014.pdf", urls)
+        self.assertIn("https://ratgeber.example/trgs-400", urls)
+
+    def test_newer_dated_edition_wins(self):
+        rows = [
+            {"title": "ASR A2.2 Fassung 2018", "url": "https://baua.de/asr-a2-2-2018"},
+            {"title": "ASR A2.2", "url": "https://baua.de/asr-a2-2", "published": "2022-05-01"},
+        ]
+        out = source_rank.dedupe_sources(rows)
+        self.assertEqual([r["url"] for r in out], ["https://baua.de/asr-a2-2"])
+
+    def test_official_beats_equally_relevant_blog(self):
+        q = "Prüffrist ortsveränderliche elektrische Betriebsmittel"
+        blog = {"title": "Prüffrist ortsveränderliche elektrische Betriebsmittel",
+                "url": "https://shop.example/blog"}
+        amt = source_rank.annotate({"title": "Prüffrist ortsveränderliche Betriebsmittel",
+                                    "url": "https://publikationen.dguv.de/regelwerk/203-071"})
+        ranked = sorted([blog, amt], key=lambda r: source_rank.rank_key(q, r))
+        self.assertTrue(ranked[0]["url"].startswith("https://publikationen.dguv.de"))
+        self.assertEqual(source_rank.source_kind(amt), "amtlich")
+        self.assertEqual(source_rank.source_kind(blog), "sekundär")
+
+    def test_irrelevant_official_gets_no_bonus(self):
+        q = "Eiffelturm Höhe Meter"
+        amt = source_rank.annotate({"title": "Testverordnung", "url": "https://www.gesetze-im-internet.de/x"})
+        self.assertLess(source_rank.score(q, amt), source_rank.RELEVANCE_FLOOR)
+
+    def test_targeted_primary_domains(self):
+        self.assertEqual(
+            source_rank.primary_domains_for("ASR A2.2 und DGUV Information 205-003, § 6 GefStoffV"),
+            ["baua.de", "dguv.de", "gesetze-im-internet.de"],
+        )
+        self.assertEqual(source_rank.primary_domains_for("Eiffelturm"), [])
+
+
+class BerufsgenossenschaftTests(unittest.TestCase):
+    def test_bg_is_primary(self):
+        for url in ("https://www.vbg.de/zeitarbeit-fb/infos/63_elb_2",
+                    "https://vorschriften.bgn-branchenwissen.de/daten/asi/A9_30/12.htm"):
+            row = source_rank.annotate({"title": "x", "url": url})
+            self.assertEqual(source_rank.source_kind(row), "amtlich", url)

@@ -52,6 +52,19 @@ class TestNeedsContext(unittest.TestCase):
         self.assertFalse(query_bridge.needs_context(
             "Was kostet ein Zwergdackel?", HISTORY_FACH))
 
+    def test_pronomen_in_eigener_fachfrage_erbt_nichts(self):
+        # Testbericht 2026-12-12, V6: „ihn“ meint den Brandschutzbeauftragten,
+        # nicht die Gefahrstoff-Frage davor.
+        self.assertFalse(query_bridge.needs_context(
+            "Wann ist ein Brandschutzbeauftragter erforderlich, wer bestellt ihn "
+            "und welche Qualifikation braucht er? Bitte kurz mit Quelle.",
+            HISTORY_FACH))
+
+    def test_ausdruecklicher_rueckverweis_in_langer_fachfrage(self):
+        self.assertTrue(query_bridge.needs_context(
+            "Gilt diese Pflicht nach der Gefahrstoffverordnung auch für "
+            "Reinigungsmittel in kleinen Mengen im Büro?", HISTORY_FACH))
+
 
 class TestPlainQuery(unittest.TestCase):
     def test_preis_frage(self):

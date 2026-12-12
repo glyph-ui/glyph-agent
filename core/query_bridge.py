@@ -54,6 +54,13 @@ _DEIXIS = frozenset({
     "erwähnten", "besagte", "besagten", "ihn", "ihm", "ihnen",
 })
 # Kurze Rückfrage-Formen: allein ohne Verlauf mehrdeutig.
+# Verweise, die auch in einer langen Fachfrage sicher auf den Verlauf zeigen.
+_STRONG_DEIXIS = frozenset({
+    "dies", "diese", "dieser", "dieses", "diesen", "diesem", "davon", "dazu",
+    "dafür", "daran", "daraus", "obige", "obigen", "genannte", "genannten",
+    "erwähnte", "erwähnten", "besagte", "besagten",
+})
+
 _FOLLOWUP_PHRASES = (
     "wie oft", "wie lange", "wie viel", "wieviel", "wie hoch", "wie viele",
     "warum", "wieso", "weshalb", "wann", "wozu", "wofür", "wofur",
@@ -129,6 +136,11 @@ def needs_context(text, prior_history=None):
     # („TRGS 600 Frist") macht auch eine kurze Frage eigenständig.
     if len(words) <= 3:
         return not has_domain_token(text)
+    # Lange Frage mit eigenem Fachbegriff: Pronomen wie „ihn“/„es“ zeigen meist
+    # in die eigene Frage („Brandschutzbeauftragter … wer bestellt ihn“) —
+    # nur ein ausdrücklicher Rückverweis zählt (Testbericht 2026-12-12, V6).
+    if len(words) > 8 and has_domain_token(text):
+        return any(w in _STRONG_DEIXIS for w in words)
     # Eindeutiger Verweis auf Vorheriges.
     if any(w in _DEIXIS for w in words):
         return True
