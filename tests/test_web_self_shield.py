@@ -159,6 +159,18 @@ class WebHelpQuestionTests(unittest.TestCase):
             out = tool_loop.run("Wie arbeite ich mit Glyph?")
         self.assertEqual(out["answer"], tool_loop._WEB_SELF_DESCRIPTION)
 
+    def test_history_does_not_carry_help_text(self):
+        hist = [
+            {"role": "user", "content": "Wie arbeite ich mit Glyph?"},
+            {"role": "assistant", "content": tool_loop._WEB_SELF_DESCRIPTION},
+            {"role": "user", "content": "Wie hoch ist der Eiffelturm?"},
+            {"role": "assistant", "content": "330 Meter."},
+        ]
+        out = tool_loop._web_shrink_help_answers(hist)
+        self.assertEqual(out[1]["content"], tool_loop._WEB_HELP_PLACEHOLDER)
+        self.assertEqual(out[3]["content"], "330 Meter.")
+        self.assertEqual(out[0], hist[0])
+
     def test_self_rule_spares_subject_searches(self):
         with web_surface.activate("web"):
             role = tool_loop._role()
