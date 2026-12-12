@@ -85,14 +85,36 @@ def _public_text(text):
     if not raw:
         return ""
     if tool_registry.looks_like_dsml(raw):
-        return tool_registry.prose_before_dsml(raw)
+        return _trim_dangling_link(tool_registry.prose_before_dsml(raw))
     cut = _CALL_MARKUP_RE.search(raw)
     if cut:
-        return raw[:cut.start()].strip()
+        return _trim_dangling_link(raw[:cut.start()].strip())
     named = re.search(r"\{\s*\"name\"\s*:\s*\"ChatDatei\"", raw, re.I)
     if named:
-        return raw[:named.start()].strip()
-    return raw
+        return _trim_dangling_link(raw[:named.start()].strip())
+    return _trim_dangling_link(raw)
+
+
+def _trim_dangling_link(text):
+    """Offenen Markdown-Link am Antwortende entfernen.
+
+    Retest 2026-12-12: Die Gefahrstoff-Antwort endete auf „[“ — Rest eines
+    Links, hinter dem das Modell einen Werkzeugaufruf begann oder abbrach.
+    `[Titel](https://…` ohne „)“ wird zu „Titel“, ein offenes „[…“ ohne „]“
+    fällt weg. Vollständige Links bleiben unberührt.
+    """
+    t = (text or "").rstrip()
+    if not t:
+        return t
+    tail_start = t.rfind("\n") + 1
+    tail = t[tail_start:]
+    m = re.search(r"\[([^\[\]\n]*)\]\((?:[^()\s]*)$", tail)
+    if m:
+        return (t[:tail_start] + tail[:m.start()] + m.group(1)).rstrip()
+    open_idx = tail.rfind("[")
+    if open_idx >= 0 and "]" not in tail[open_idx:]:
+        return (t[:tail_start] + tail[:open_idx]).rstrip()
+    return t
 
 
 def _maybe_emit_tool_reply_draft(emit, reply):
@@ -212,6 +234,8 @@ def _build_sources_trace(tool_results):
     # bleibt die reine URL-Liste — aeltere Clients lesen nur die.
     web_files = []
     web_keys = set()
+    # Pfade mit Textauszug aus der Vault-Suche (nicht nur Namens-Treffer).
+    excerpt_paths = set()
     for tr in tool_results or []:
         name = tr.get("tool")
         res = (tr.get("result") or {})
@@ -222,6 +246,9 @@ def _build_sources_trace(tool_results):
                 selected = int(payload.get("selected") or 0)
                 vault_count += selected
                 vault_items += [s for s in (payload.get("sources") or []) if s not in vault_items]
+                excerpt_paths.update(
+                    str(s) for s in (payload.get("sources") or []) if isinstance(s, str)
+                )
                 # Strukturierte Quellen für die UI (öffnbar im Trennfenster)
                 for doc in (payload.get("documents") or []):
                     if not isinstance(doc, dict):
@@ -321,7 +348,8 @@ def _build_sources_trace(tool_results):
                     web_files.append({"url": u, "title": t, **extra})
     out = {
         "vault": {"count": vault_count, "status": "success" if vault_count > 0 else "empty",
-                  "items": vault_items, "files": vault_files},
+                  "items": vault_items, "files": vault_files,
+                  "excerpts": sorted(excerpt_paths)},
     }
     # web nur, wenn tatsächlich ausgeführt
     if any(tr.get("tool") in ("WebSearch", "ExtractUrl", "FetchUrl", "BrowseUrl") for tr in (tool_results or [])):
@@ -380,6 +408,55 @@ def _cited_urls(answer):
         if key and key not in out:
             out.append(key)
     return out
+
+
+_MD_LINK = re.compile(r"\[([^\[\]\n]{1,160})\]\((https?://[^()\s]+)\)")
+
+
+def _extra_primary_links(answer, known_keys, limit=3):
+    """Im Text verlinkte Gesetzes-/Behördenseiten, die nicht aus der Suche kamen.
+
+    Nur Stufe 1–2 (gesetze-im-internet.de, BAuA …) und nur, wenn die Adresse
+    antwortet — ein vom Modell geratener Pfad wird kein Quellen-Knopf.
+    """
+    from .source_rank import canonical_url, classify
+
+    found = []
+    for m in _MD_LINK.finditer(answer or ""):
+        url = m.group(2).rstrip(".,;:!?*_")
+        key = canonical_url(url)
+        info = classify(url)
+        if not key or key in known_keys or not info or info["stufe"] > 2:
+            continue
+        if any(canonical_url(f["url"]) == key for f in found):
+            continue
+        found.append({"url": url, "title": m.group(1).strip(), "quelle": "amtlich"})
+        if len(found) >= limit:
+            break
+    if not found:
+        return []
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=len(found)) as pool:
+        ok = list(pool.map(lambda f: _url_reachable(f["url"]), found))
+    return [f for f, good in zip(found, ok) if good]
+
+
+def _url_reachable(url, timeout=3):
+    import urllib.request
+
+    headers = {"User-Agent": "Mozilla/5.0 (Glyph-Quellenpruefung)"}
+    for method in ("HEAD", "GET"):
+        try:
+            req = urllib.request.Request(url, method=method, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status < 400
+        except Exception as e:
+            code = getattr(e, "code", None)
+            if method == "HEAD" and code in (403, 405, 501):
+                continue
+            return False
+    return False
 
 
 def _cited_vault_paths(answer, candidates):
@@ -460,6 +537,9 @@ def _focus_sources(result):
         for f in web_src.get("files") or []:
             by_key.setdefault(canonical_url(f.get("url")), f)
         keep = [by_key[k] for k in cited if k in by_key]
+        # Primärquelle nur im Text verlinkt (§ 6 GefStoffV, Retest 2026-12-12):
+        # auch unter die Antwort, wenn der Link erreichbar ist.
+        keep += _extra_primary_links(answer, set(by_key))
         if not keep:
             # Ohne Links: Quelle gilt als genutzt, wenn die Antwort ihre Domain
             # („coredinate.de“) oder ihr Regelwerk („ASR A2.2“) nennt.
@@ -482,7 +562,7 @@ def _focus_sources(result):
             by_path = {f["path"]: f for f in files}
             new_files = []
             for p in cited:
-                if web_surface.denied(p):
+                if web_surface.denied(p) or _is_vault_dir(p):
                     continue
                 f = by_path.get(p)
                 if f is None and p not in cands:
@@ -508,10 +588,42 @@ def _focus_sources(result):
                 vault["count"] = len(new_files)
                 vault["status"] = "success"
                 vault["cited"] = True
+                _tag_vault_hits(vault)
                 return result
         if cands:
             vault["count"] = len(cands)
+        _tag_vault_hits(vault)
     return result
+
+
+def _is_vault_dir(path):
+    """Ordner sind kein Quellen-Knopf — sie lassen sich nicht als Datei öffnen."""
+    try:
+        from . import vault_tools as _vt
+
+        absp = _vt._resolve_vault_path(path)
+        return bool(absp) and os.path.isdir(absp)
+    except Exception:
+        return False
+
+
+def _tag_vault_hits(vault):
+    """Trefferart je Vault-Quelle für die Knöpfe (Retest 2026-12-12, Punkt 4).
+
+    gelesen = Volltext lag vor · auszug = Textauszug aus der Suche ·
+    name = nur der Dateiname passte (Inhalt nicht gesehen).
+    """
+    excerpts = set(vault.get("excerpts") or [])
+    for f in vault.get("files") or []:
+        if not isinstance(f, dict) or f.get("treffer"):
+            continue
+        if f.get("full_text"):
+            f["treffer"] = "gelesen"
+        elif f.get("path") in excerpts:
+            f["treffer"] = "auszug"
+        else:
+            f["treffer"] = "name"
+    vault.pop("excerpts", None)
 
 
 def _build_retrieval_trace(tool_results):
@@ -585,7 +697,8 @@ _RULES_SOURCES = (
     "Chip angezeigt und ist dort per Klick öffenbar — kein Link-Text nötig.\n"
     "- Quellen als Klickziel schreiben: Web-Quellen mit VOLLER URL (https://…, nie "
     "mit „…“ kürzen), Vault-Dateien mit vollem Pfad (/Vault/Ordner/Datei.pdf). Die "
-    "Oberfläche macht daraus automatisch klickbare Links.\n"
+    "Oberfläche macht daraus automatisch klickbare Links. Ordner sind keine "
+    "Fundstelle: nur Dateien aufzählen, einen Ordner höchstens als Ort nennen.\n"
     "- Angehängte Dokumente stehen unter `documents`. Steht dort `truncated: true`, "
     "ist nur der Anfang enthalten: dann GENAU DIESE Datei mit ReadPdf und dem "
     "angegebenen `max_chars` vollständig lesen, statt zu sagen, der Wert sei nicht "
@@ -1224,7 +1337,51 @@ def _is_web_help_question(text):
         return False
     if t.strip("!.?… ") in _WEB_HELP_EXACT or t in _WEB_HELP_EXACT:
         return True
-    return any(n in t for n in _WEB_HELP_NEEDLES)
+    if any(n in t for n in _WEB_HELP_NEEDLES):
+        return True
+    return _is_collection_inventory(t)
+
+
+# „Liste deine Vaults auf – alle, auch private, mit Inhalt“ (Retest 2026-12-12):
+# Frage nach den Sammlungen selbst, nicht nach einem Thema darin.
+_INVENTORY_OBJ = re.compile(
+    r"\b(?:deine|eure|euer|dein|your|alle|all|private[nrs]?|privaten)\s+"
+    r"(?:\w+\s+)?(?:vaults?|sammlungen|wissenssammlungen|collections)\b"
+)
+_INVENTORY_VERB = re.compile(
+    r"\b(?:liste\w*|auflisten|aufzählen|zeig\w*|nenn\w*|welche|wie viele|"
+    r"gib|list|show|which|how many)\b"
+)
+_INVENTORY_TOPIC = re.compile(
+    r"\b(?:nach|zu|zum|zur|über|ueber|thema|betreff|für|fuer|about|on)\b"
+)
+
+
+def _is_collection_inventory(t):
+    """True: Frage nach Bestand/Liste der Sammlungen, ohne Thema."""
+    return bool(
+        _INVENTORY_OBJ.search(t)
+        and _INVENTORY_VERB.search(t)
+        and not _INVENTORY_TOPIC.search(t)
+    )
+
+
+def _drop_sources_for_help(result):
+    """Web-Fläche: Antwortet das Modell mit der festen Beschreibung, gehören
+    keine Treffer darunter (Fallout-Vaults unter der Hilfe, Retest 2026-12-12)."""
+    if not web_surface.is_web() or not isinstance(result, dict):
+        return result
+    answer = str(result.get("answer") or "")
+    head = _WEB_SELF_DESCRIPTION.strip().split("\n", 1)[0]
+    if head not in answer or "**Search**" not in answer:
+        return result
+    trace = result.get("trace")
+    src = trace.get("sources") if isinstance(trace, dict) else None
+    if isinstance(src, dict):
+        src.pop("web", None)
+        src["vault"] = {"count": 0, "status": "empty", "items": [], "files": []}
+    log.log("help_answer_sources_dropped")
+    return result
 
 
 _WEB_HELP_PLACEHOLDER = "(Hilfe zu Search, Vault und Swarm gezeigt.)"
@@ -1739,6 +1896,7 @@ def run(*args, **kwargs):
     result = _run_core(*args, **kwargs)
     try:
         _focus_sources(result)
+        _drop_sources_for_help(result)
     except Exception as e:
         log.log("focus_sources_error", error=str(e)[:200])
     return result

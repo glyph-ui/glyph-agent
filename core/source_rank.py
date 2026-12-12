@@ -348,9 +348,14 @@ def dedupe_sources(rows):
        in Fassung 2014 und 2020) → die neueste Fassung bleibt, an der Stelle
        des ersten Treffers.
     3. Gleicher Titel auf demselben Host → erster Treffer bleibt.
+    4. Dasselbe Regelwerk bei zwei amtlichen Herausgebern (DGUV Information
+       205-003 bei BG Verkehr und VBG, TRGS 400 bei BAuA und BGN; Retest
+       2026-12-12) → einmal, und zwar beim höherrangigen Herausgeber. Nur wenn
+       das Regelwerk im Titel steht und beide Hosts eine Stufe haben —
+       Ratgeber und Blogs über das Regelwerk sind eigener Inhalt und bleiben.
     """
     out = []
-    by_url, by_reg, by_title = {}, {}, {}
+    by_url, by_reg, by_title, by_doc = {}, {}, {}, {}
     for row in rows or []:
         if not isinstance(row, dict):
             continue
@@ -362,14 +367,24 @@ def dedupe_sources(rows):
         title = re.sub(r"\W+", " ", _fold(row.get("title"))).strip()
         rkey = (host, reg) if reg else None
         tkey = (host, title) if len(title) >= 12 else None
+        info = classify(row.get("url"))
+        title_reg = regulation_id(row.get("title") or "")
+        dkey = title_reg if title_reg and info and info["stufe"] <= 4 else None
         hit = None
+        cross = False
         if rkey and rkey in by_reg:
             hit = by_reg[rkey]
         elif tkey and tkey in by_title:
             hit = by_title[tkey]
+        elif dkey and dkey in by_doc:
+            hit = by_doc[dkey]
+            cross = True
         by_url[key] = True
         if hit is not None:
-            if _newer(row, out[hit]):
+            if cross:
+                if _outranks(row, out[hit]):
+                    out[hit] = dict(row)
+            elif _newer(row, out[hit]):
                 out[hit] = dict(row)
             continue
         idx = len(out)
@@ -378,7 +393,18 @@ def dedupe_sources(rows):
             by_reg[rkey] = idx
         if tkey:
             by_title[tkey] = idx
+        if dkey:
+            by_doc[dkey] = idx
     return out
+
+
+def _outranks(row, old):
+    """True: `row` kommt vom höherrangigen Herausgeber (bei Gleichstand: neuer)."""
+    new_s = (classify(row.get("url")) or {}).get("stufe", 9)
+    old_s = (classify(old.get("url")) or {}).get("stufe", 9)
+    if new_s != old_s:
+        return new_s < old_s
+    return _newer(row, old)
 
 
 def _newer(row, old):

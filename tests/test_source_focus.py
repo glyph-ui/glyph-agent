@@ -148,3 +148,68 @@ class InlineTextTests(unittest.TestCase):
         out = web._dedupe_rows(rows)
         self.assertEqual(len(out), 1)
         self.assertEqual(out[0]["_text"], "voll")
+
+
+class RetestPunkt3Und4Tests(unittest.TestCase):
+    """Retest 2026-12-12: offene Klammer am Ende, Primärquelle nur im Text,
+    Trefferart der Vault-Knöpfe."""
+
+    def test_dangling_link_is_trimmed(self):
+        t = tool_loop._trim_dangling_link
+        self.assertEqual(t("**Stand**\nTRGS 400 ["), "**Stand**\nTRGS 400")
+        self.assertEqual(t("Siehe [BAuA](https://www.baua.de/x"), "Siehe BAuA")
+        self.assertEqual(t("ok [a](https://b.de/c)"), "ok [a](https://b.de/c)")
+        self.assertEqual(t("Liste [1] fertig"), "Liste [1] fertig")
+        self.assertEqual(tool_loop._public_text("Antwort [<tool_call>{}"), "Antwort")
+
+    def test_primary_inline_link_joins_sources(self):
+        result = {
+            "answer": "Pflicht nach [§ 6 GefStoffV](https://www.gesetze-im-internet.de/gefstoffv_2010/__6.html), "
+                      "Details [TRGS 400](https://www.baua.de/TRGS-400), "
+                      "[Blog](https://blog.example/x).",
+            "trace": {"sources": {"web": {"count": 1, "items": ["https://www.baua.de/TRGS-400"],
+                      "files": [{"url": "https://www.baua.de/TRGS-400", "title": "TRGS 400"}]}}},
+        }
+        with mock.patch.object(tool_loop, "_url_reachable", return_value=True):
+            tool_loop._focus_sources(result)
+        web = result["trace"]["sources"]["web"]
+        self.assertEqual(web["items"], [
+            "https://www.baua.de/TRGS-400",
+            "https://www.gesetze-im-internet.de/gefstoffv_2010/__6.html",
+        ])
+        self.assertEqual(web["count"], 2)
+
+    def test_unreachable_inline_link_stays_out(self):
+        with mock.patch.object(tool_loop, "_url_reachable", return_value=False):
+            extra = tool_loop._extra_primary_links(
+                "[§ 99 X](https://www.gesetze-im-internet.de/x/__99.html)", set())
+        self.assertEqual(extra, [])
+
+    def test_vault_hits_get_kind(self):
+        vault = {
+            "files": [
+                {"path": "/V/a.pdf", "full_text": True},
+                {"path": "/V/b.md"},
+                {"path": "/V/c.pdf"},
+            ],
+            "excerpts": ["/V/b.md"],
+        }
+        tool_loop._tag_vault_hits(vault)
+        self.assertEqual([f["treffer"] for f in vault["files"]], ["gelesen", "auszug", "name"])
+        self.assertNotIn("excerpts", vault)
+
+
+class FolderChipTests(unittest.TestCase):
+    def test_cited_folder_is_no_chip(self):
+        result = {
+            "answer": "- /V/Brandschutz/\n- /V/Brandschutz/a.pdf",
+            "trace": {"sources": {"vault": {"items": ["/V/Brandschutz", "/V/Brandschutz/a.pdf"],
+                                            "files": []}}},
+        }
+        with mock.patch.object(tool_loop, "_cited_vault_paths",
+                               return_value=["/V/Brandschutz", "/V/Brandschutz/a.pdf"]), \
+             mock.patch.object(tool_loop, "_is_vault_dir", side_effect=lambda p: not p.endswith(".pdf")):
+            tool_loop._focus_sources(result)
+        vault = result["trace"]["sources"]["vault"]
+        self.assertEqual(vault["items"], ["/V/Brandschutz/a.pdf"])
+        self.assertEqual(vault["count"], 1)

@@ -257,6 +257,31 @@ class SourceDisciplineTests(unittest.TestCase):
         self.assertNotIn("https://publikationen.dguv.de/media/205-003_2014.pdf", urls)
         self.assertIn("https://ratgeber.example/trgs-400", urls)
 
+    def test_same_rule_on_two_official_hosts_once(self):
+        # Retest 2026-12-12: 205-003 bei BG Verkehr und VBG, TRGS 400 bei BGN und BAuA.
+        rows = [
+            {"title": "DGUV Information 205-003 - Brandschutzbeauftragte — BG Verkehr",
+             "url": "https://www.bg-verkehr.de/medien/dguv-information-205-003"},
+            {"title": "DGUV Information 205-003 - Brandschutzbeauftragte",
+             "url": "https://regelwerk.vbg.de/vbg_dguvi/di205-003/di205-003_0_.html"},
+            {"title": "TRGS 400 Gefährdungsbeurteilung", "url": "https://www.bgn.de/trgs-400"},
+            {"title": "BAuA - Regelwerk - TRGS 400", "url": "https://www.baua.de/TRGS-400.pdf"},
+            {"title": "Was regelt die TRGS 400?", "url": "https://blog.example/trgs-400"},
+        ]
+        urls = [r["url"] for r in source_rank.dedupe_sources(rows)]
+        self.assertEqual(urls, [
+            "https://www.bg-verkehr.de/medien/dguv-information-205-003",
+            "https://www.baua.de/TRGS-400.pdf",
+            "https://blog.example/trgs-400",
+        ])
+
+    def test_rule_only_in_url_is_no_cross_host_duplicate(self):
+        rows = [
+            {"title": "Brandschutzbeauftragte bestellen", "url": "https://www.bgn.de/205-003"},
+            {"title": "DGUV Information 205-003", "url": "https://publikationen.dguv.de/regelwerk/3872"},
+        ]
+        self.assertEqual(len(source_rank.dedupe_sources(rows)), 2)
+
     def test_newer_dated_edition_wins(self):
         rows = [
             {"title": "ASR A2.2 Fassung 2018", "url": "https://baua.de/asr-a2-2-2018"},
