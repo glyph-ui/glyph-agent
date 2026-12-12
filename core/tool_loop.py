@@ -447,7 +447,8 @@ _RULE_BETRIEBSANWEISUNG = (
 _WEB_SELF_DESCRIPTION = (
     "Drei Arten, mit Glyph zu arbeiten:\n\n"
     "**Search** – die normale Frage.\n"
-    "Glyph sucht zuerst in Wissensbasis und Web und antwortet dann.\n\n"
+    "Glyph recherchiert im Internet und antwortet mit Quellenlinks. Deine "
+    "Unterlagen sieht Glyph dabei nicht – dafür gibt es Vault.\n\n"
     "**Vault** – die Suche in deinen Wissenssammlungen.\n"
     "Glyph durchsucht Auditberichte, Vorlagen, Notizen und PDFs und zeigt die "
     "Fundstellen als Liste. Jede Fundstelle ist anklickbar, du landest direkt im "
