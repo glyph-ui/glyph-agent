@@ -518,7 +518,7 @@ def _role():
     "sind Arbeitsregeln (Pfade, Tabus, Jobs, Ingest) — befolgen.\n"
     + _RULES_ATTACHMENTS +
     f"{vaults_line}"
-    "- Vault-Suche: bevorzuge VaultFind (Hybrid; Aliase WikiSearch/VaultRecall ok). "
+    "- Vault-Suche: VaultFind (Hybrid). "
     "Ordner inventarisieren ('was liegt im Eingang/Fertig?'): ListVaultDir — "
     "nicht nur VaultFind (VaultFind sucht Inhalt, listet keine Ordner). "
     "Web: Exa grob, TinyFish fein (URL/BrowseUrl). "
@@ -528,7 +528,6 @@ def _role():
     "CreateNote/ApplyEdit nur Allowlist (HSEQ Themen/; Wiki sources/ neu + "
     "concepts|entities|syntheses). Nie PDF-Datei schreiben. Privat nie. "
     + _RULE_BETRIEBSANWEISUNG +
-    "Mail: MailList/MailRead (himalaya). "
     "Wiki-Status: WikiStatus. Kein Shell.\n"
     "- Skills (Glyph Slash): hseq-eingang, hseq-handover, hseq-aus-fertig-lernen, "
     "vault-ingest, merken, einmal-job (`~/.glyph/skills/`).\n"

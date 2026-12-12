@@ -594,9 +594,33 @@ def tool_map(mode="agent"):
     return TOOL_MAP
 
 
+# Nicht mehr angeboten (Aufräumen 2026-12-12, Abgleich mit logs/actions.jsonl).
+# Die Werkzeuge bleiben ausführbar: Jobs oder Modelle, die noch einen alten
+# Namen nennen, laufen weiter — sie stehen nur nicht mehr im Prompt.
+#   tot (Programm fehlt): MailList, MailRead (himalaya), MessageSend (openclaw),
+#                         ObsidianOpen (Obsidian-CLI)
+#   Aliase:               VaultRecall, VaultSearch, WikiSearch (= VaultFind),
+#                         WikiGet (= ReadNote), WikiApply (= ApplyEdit)
+#   ungenutzt:            RecallAsOf, RecallChangedSince, Summarize,
+#                         ProposeEdit, DeepResearch
+_HIDDEN_AGENT_TOOLS = frozenset({
+    "MailList", "MailRead", "MessageSend", "ObsidianOpen",
+    "VaultRecall", "VaultSearch", "WikiSearch", "WikiGet", "WikiApply",
+    "RecallAsOf", "RecallChangedSince", "Summarize", "ProposeEdit", "DeepResearch",
+})
+# ^_Code / ^_tick: nur Mail ist tot (himalaya fehlt).
+_HIDDEN_CODE_TOOLS = frozenset({"MailList", "MailRead"})
+
+
+def hidden_tools(mode="agent"):
+    """Werkzeuge, die für diese Betriebsart nicht im Prompt stehen."""
+    m = (mode or "agent").lower()
+    return _HIDDEN_CODE_TOOLS if m in ("code", "tick") else _HIDDEN_AGENT_TOOLS
+
+
 def tool_schema_prompt(mode="agent", exclude=None):
     """Erzeugt die Tool-Beschreibung für den System-Prompt des Modells."""
-    skip = {str(x) for x in (exclude or []) if x}
+    skip = {str(x) for x in (exclude or []) if x} | set(hidden_tools(mode))
     lines = ['Verfügbare Werkzeuge (antworte mit JSON {"tool": Name, "args": {...}}):']
     for t in tools_for_mode(mode):
         if t["name"] in skip:

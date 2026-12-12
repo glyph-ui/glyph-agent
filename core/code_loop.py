@@ -89,7 +89,7 @@ def code_role():
         "WriteFile (Diff+Backup), RunCommand, TaskFinish (Glyph-Aufgabe schließen).\n"
         "Wissens-Werkzeuge (read-only): VaultFind (Vault-Suche), ReadNote (Notiz lesen), "
         "WikiGet (memory-wiki), WebSearch (Exa/TinyFish), ExtractUrl (URL lesen), "
-        "MailList/MailRead (himalaya), ReadMemory (OpenClaw-Memory: MEMORY.md + Tageslogs).\n"
+        "ReadMemory (Memory: MEMORY.md + Tageslogs).\n"
         "Vault-SCHREIBEN: VaultWrite (create/edit mit Backup) — nur wenn Vault im Graph "
         "auf rw für ^_Code; braucht Freigabe (Einmal/Auftrag/Task) wie WriteFile. "
         "Privat-Vault nie. Vault-Lesen immer erlaubt (wenn freigeschaltet).\n"
