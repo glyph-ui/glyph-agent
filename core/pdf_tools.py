@@ -281,7 +281,44 @@ def _ocr_page(backend, abs_path, page_no):
 
 # --- Seitenweise Extraktion -------------------------------------------------
 
+# Ergebnis je Datei zwischenspeichern: eine Vault-Frage las dieselbe PDF samt
+# Texterkennung bis zu dreimal (Vorab-Suche, Volltext, ReadPdf), je ~8 s.
+# Schlüssel mit mtime und Größe — geänderte Dateien werden neu gelesen.
+_PAGES_CACHE = {}
+_PAGES_CACHE_MAX = 48
+_PAGES_CACHE_LOCK = threading.Lock()
+
+
+def _cache_key(abs_path, ocr, backend):
+    try:
+        st = os.stat(abs_path)
+    except OSError:
+        return None
+    return (os.path.realpath(abs_path), st.st_mtime_ns, st.st_size, ocr, backend or "")
+
+
 def extract_pdf_pages(abs_path, ocr=None, backend=None):
+    """Wie `_extract_pdf_pages`, mit Zwischenspeicher (Kopien, nie geteilt)."""
+    key = _cache_key(abs_path, ocr, backend)
+    if key is not None:
+        with _PAGES_CACHE_LOCK:
+            hit = _PAGES_CACHE.get(key)
+        if hit is not None:
+            pages, info = hit
+            return [dict(p) for p in pages], dict(info)
+    pages, info = _extract_pdf_pages(abs_path, ocr=ocr, backend=backend)
+    # Fehlgeschlagene Texterkennung nicht festhalten — der OCR-Dienst kann
+    # beim nächsten Mal wieder laufen.
+    failed = info.get("error") or any(p.get("ocr_error") for p in pages)
+    if key is not None and pages and not failed:
+        with _PAGES_CACHE_LOCK:
+            if len(_PAGES_CACHE) >= _PAGES_CACHE_MAX:
+                _PAGES_CACHE.pop(next(iter(_PAGES_CACHE)))
+            _PAGES_CACHE[key] = ([dict(p) for p in pages], dict(info))
+    return pages, info
+
+
+def _extract_pdf_pages(abs_path, ocr=None, backend=None):
     """
     Seitenweise Extraktion mit OCR-Gate pro Seite.
 
