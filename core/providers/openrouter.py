@@ -29,6 +29,18 @@ import urllib.request
 
 from . import ModelProvider
 from .. import log as _agent_log
+
+# finish_reason des letzten Aufrufs je Thread (eine Anfrage = ein Thread).
+_FINISH = threading.local()
+
+
+def last_finish():
+    """finish_reason des letzten Modellaufrufs in diesem Thread („stop“, „length“ …)."""
+    return getattr(_FINISH, "value", "")
+
+
+def reset_finish():
+    _FINISH.value = ""
 from .. import config as _cfg
 
 log = logging.getLogger("glyph-agent.openrouter")
@@ -440,6 +452,19 @@ class OpenRouterProvider(ModelProvider):
         except Exception:
             pass
         text = _message_text(data)
+        # Abgeschnittene Antwort erkennbar machen (Retest 2026-12-12: Antwort
+        # endete mitten im Satz). Der Tool-Loop liest `last_finish`.
+        finish = str((((data or {}).get("choices") or [{}])[0] or {}).get("finish_reason") or "")
+        self.last_finish = finish
+        _FINISH.value = finish
+        if finish == "length":
+            try:
+                _agent_log.log("cloud_truncated", provider=self.provider_name, model=m,
+                               chars=len(text or ""),
+                               completion_tokens=((data or {}).get("usage") or {}).get(
+                                   "completion_tokens"))
+            except Exception:
+                pass
         # Leere Completion ist KEIN Erfolg: das Modell hat nichts Sinnvolles geliefert
         # (z. B. nur reasoning_content oder leerer content), obwohl der HTTP-Call ok war.
         # Als Fehler klassifizieren, damit _with_free_fallback auf das Fallback-Modell

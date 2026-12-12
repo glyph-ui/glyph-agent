@@ -213,3 +213,29 @@ class FolderChipTests(unittest.TestCase):
         vault = result["trace"]["sources"]["vault"]
         self.assertEqual(vault["items"], ["/V/Brandschutz/a.pdf"])
         self.assertEqual(vault["count"], 1)
+
+
+class TruncatedTailTests(unittest.TestCase):
+    def test_half_sentence_is_dropped(self):
+        t = tool_loop._trim_incomplete_tail
+        self.assertEqual(t("**Ausnahmen**\n- Ein Jahr üblich.\n- In Betrieben nennt"),
+                         "**Ausnahmen**\n- Ein Jahr üblich.")
+        self.assertEqual(t("Satz eins. Satz zwei bricht ab"), "Satz eins.")
+        self.assertEqual(t("Fertig."), "Fertig.")
+
+    def test_run_trims_only_on_length(self):
+        from core.providers import openrouter as orp
+
+        def fake_core(*a, **k):
+            orp._FINISH.value = "length"
+            return {"answer": "Gut.\n- Halb", "trace": {}}
+
+        with mock.patch.object(tool_loop, "_run_core", side_effect=fake_core):
+            self.assertEqual(tool_loop.run("x")["answer"], "Gut.")
+
+        def fake_stop(*a, **k):
+            orp._FINISH.value = "stop"
+            return {"answer": "Gut.\n- Stichpunkt ohne Punkt", "trace": {}}
+
+        with mock.patch.object(tool_loop, "_run_core", side_effect=fake_stop):
+            self.assertEqual(tool_loop.run("x")["answer"], "Gut.\n- Stichpunkt ohne Punkt")

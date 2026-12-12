@@ -95,6 +95,27 @@ def _public_text(text):
     return _trim_dangling_link(raw)
 
 
+_SENTENCE_END = tuple(".!?:;)]»“\"*`")
+
+
+def _trim_incomplete_tail(text):
+    """Modell brach an der Längengrenze ab: halben Satz am Ende entfernen.
+
+    Retest 2026-12-12: Feuerlöscher-Antwort endete auf „- In Betrieben nennt“.
+    Nur aufrufen, wenn der Anbieter `finish_reason: length` meldet.
+    """
+    t = _trim_dangling_link(str(text or "")).rstrip()
+    if not t or t.endswith(_SENTENCE_END):
+        return t
+    head, _sep, last = t.rpartition("\n")
+    m = None
+    for m in re.finditer(r"[.!?](?=\s)", last):
+        pass
+    if m is not None:
+        return (head + _sep + last[: m.end()]).rstrip()
+    return head.rstrip() if head else t
+
+
 def _trim_dangling_link(text):
     """Offenen Markdown-Link am Antwortende entfernen.
 
@@ -1377,10 +1398,10 @@ def _drop_sources_for_help(result):
         return result
     trace = result.get("trace")
     src = trace.get("sources") if isinstance(trace, dict) else None
-    if isinstance(src, dict):
+    if isinstance(src, dict) and (src.get("web") or (src.get("vault") or {}).get("items")):
         src.pop("web", None)
         src["vault"] = {"count": 0, "status": "empty", "items": [], "files": []}
-    log.log("help_answer_sources_dropped")
+        log.log("help_answer_sources_dropped")
     return result
 
 
@@ -1893,7 +1914,22 @@ def _step_repeat(tool_name, args, tool_calls, step_guard):
 
 def run(*args, **kwargs):
     """Tool-Loop; danach die Quellenliste auf die zitierten Belege fokussieren."""
+    try:
+        from .providers import openrouter as _orp
+
+        _orp.reset_finish()
+    except Exception:
+        _orp = None
     result = _run_core(*args, **kwargs)
+    try:
+        if _orp is not None and _orp.last_finish() == "length" and isinstance(result, dict):
+            cut = _trim_incomplete_tail(result.get("answer"))
+            if cut != result.get("answer"):
+                log.log("answer_tail_trimmed", before=len(result.get("answer") or ""),
+                        after=len(cut))
+                result["answer"] = cut
+    except Exception as e:
+        log.log("answer_tail_trim_error", error=str(e)[:200])
     try:
         _focus_sources(result)
         _drop_sources_for_help(result)
