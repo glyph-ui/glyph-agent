@@ -205,11 +205,8 @@ TOOLS = [
     },
     {
         "name": "FetchUrl",
-        "description": (
-            "FEINE Recherche: öffentlichen URL-Inhalt als Markdown/Text (TinyFish). Mit "
-            "goal nur der zur Teilfrage passende Abschnitt — schnell, für Nachladen."
-        ),
-        "args": {"url": "str", "goal": "str (optional: gesuchte Teilfrage)"},
+        "description": "FEINE Recherche: öffentlichen URL-Inhalt als Markdown/Text (TinyFish).",
+        "args": {"url": "str"},
         "write": False,
     },
     {
@@ -1149,11 +1146,6 @@ def _execute_agent(tool_name, args):
         return {"ok": True, "result": res}
     if tool_name == "FetchUrl":
         res = web.fetch_tinyfish(args.get("url", ""), "markdown")
-        goal = str(args.get("goal") or "").strip()
-        if goal:
-            # Gezieltes Nachladen (V4): Abschnitt zur Teilfrage statt Seitenanfang.
-            part, cut = web._relevant_window(web._as_text(res), goal, 12000)
-            res = {"url": args.get("url", ""), "goal": goal, "text": part, "gekuerzt": cut}
         return {"ok": True, "result": res}
     if tool_name == "BrowseUrl":
         res = web.browse_url(args.get("url", ""), args.get("goal"))

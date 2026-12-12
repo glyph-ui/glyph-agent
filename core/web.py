@@ -367,7 +367,7 @@ def _attach_contents(rows, top, query=""):
             part, cut = _relevant_window(text, query, TOP_TEXT_CHARS)
             item["text"] = part
             if cut:
-                # Modell soll wissen, dass mehr da ist (BrowseUrl gezielt).
+                # Modell soll wissen, dass es nur ein Ausschnitt ist.
                 item["gekuerzt"] = True
         out.append(item)
     return out
