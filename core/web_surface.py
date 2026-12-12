@@ -171,3 +171,32 @@ def denied_rel(relpath) -> bool:
         return not path_allowed(norm)
     except Exception:
         return True
+
+
+# Werkzeuge, die auf glyph-ui.com erlaubt sind: suchen und lesen in freigegebenen
+# Sammlungen, Web-Recherche, Zusammenfassen, Betriebsanweisung als Datei. Alles
+# andere (Mail, Nachrichten, Schreiben, Wiki, Obsidian, Zeitreisen im Index)
+# bleibt dem Desktop vorbehalten — vorher bekam die Web-Fläche alle Werkzeuge
+# angeboten, auch MailRead und MessageSend (Prüfung 2026-12-12).
+WEB_ALLOWED_TOOLS = frozenset({
+    "VaultFind",
+    "VaultRecall",
+    "VaultSearch",
+    "ListVaultDir",
+    "ReadNote",
+    "ReadPdf",
+    "ReadDoc",
+    "WebSearch",
+    "BrowseUrl",
+    "FetchUrl",
+    "ExtractUrl",
+    "Summarize",
+    "ChatDatei",
+})
+
+
+def tool_allowed(name) -> bool:
+    """True, wenn das Werkzeug hier laufen darf. Desktop: immer True."""
+    if not is_web():
+        return True
+    return str(name or "") in WEB_ALLOWED_TOOLS

@@ -1015,6 +1015,14 @@ def execute(tool_name, args, confirm=None, mode="agent", allow_elevated=False):
         return {"ok": False, "result": None,
                 "error": f"Unbekanntes Tool '{tool_name}'. Erlaubt: {', '.join(tmap)}"}
 
+    # glyph-ui.com: nur die freigegebenen Werkzeuge (web_surface.WEB_ALLOWED_TOOLS).
+    if mode == "agent":
+        from . import web_surface
+        if not web_surface.tool_allowed(tool_name):
+            log.log("tool_denied_web", tool=str(tool_name))
+            return {"ok": False, "result": None,
+                    "error": f"Werkzeug '{tool_name}' ist auf glyph-ui.com nicht verfügbar."}
+
     # Bestätigung für Schreib-Tools erzwingen
     if tool["write"]:
         if confirm is None:
