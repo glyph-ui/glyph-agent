@@ -37,6 +37,11 @@ SYSTEM = (
     "Klammern, z. B. [Datum] oder [Ansprechpartner].\n"
     "- Keine eigenen Schlussfolgerungen, Bewertungen, Forderungen oder "
     "Empfehlungen hinzufügen, außer der Auftrag verlangt es ausdrücklich.\n"
+    "- Beleidigende, abwertende oder unsachliche Stellen (z. B. „dumme Fragen“, "
+    "„nicht so intelligent“) nie übernehmen: das Anliegen bleibt, wird aber "
+    "sachlich und höflich formuliert. Das ist eine inhaltliche Änderung und "
+    "gehört in die HINWEISE. Nur wenn der Auftrag ausdrücklich den "
+    "Originalwortlaut verlangt, bleibt er.\n"
     "- Platzhalter aus dem Eingangstext (z. B. [Name], [Firma]) unverändert "
     "übernehmen.\n"
     "- Kein Markdown (keine Sternchen, keine Rauten). Aufzählungen nur mit „- “, "
@@ -86,9 +91,16 @@ def _clean_option(s: str) -> str:
     return s[0].upper() + s[1:]
 
 
+_SOFTENERS = {"etwas", "noch", "viel", "deutlich", "bitte"}
+
+
 def _option_key(opt: str) -> str:
-    """Erstes Wort als Schlüssel: „Kürzer fassen“ ist dasselbe wie „Kürzer“."""
-    return opt.split()[0].casefold().rstrip(":,") if opt else ""
+    """Erstes Wort als Schlüssel: „Kürzer fassen“ ist dasselbe wie „Kürzer“,
+    „Etwas förmlicher“ dasselbe wie „Förmlicher“."""
+    words = [w.casefold().rstrip(":,") for w in (opt or "").split()]
+    while len(words) > 1 and words[0] in _SOFTENERS:
+        words = words[1:]
+    return words[0] if words else ""
 
 
 def merge_options(model_opts) -> list[str]:

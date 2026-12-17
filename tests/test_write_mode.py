@@ -32,6 +32,8 @@ class ParseReplyTests(unittest.TestCase):
             ["Betreff vorschlagen", "Auf Englisch", "Kürzer", "Förmlicher", "Freundlicher"],
         )
         self.assertIn("KEINE Hinweise", write_mode.SYSTEM)
+        # Abwertende Stellen sachlich formulieren und als Hinweis nennen.
+        self.assertIn("Beleidigende, abwertende oder unsachliche Stellen", write_mode.SYSTEM)
 
     def test_no_notes_when_keine(self):
         r = write_mode.parse_reply("<<<TEXT\nHallo.\nTEXT>>>\nHINWEISE:\n- keine\nOPTIONEN: Kürzer")
@@ -53,6 +55,9 @@ class ParseReplyTests(unittest.TestCase):
         self.assertEqual(r["question"], "Welchen Text soll ich überarbeiten?")
 
     def test_variants_of_base_options_merge(self):
+        self.assertEqual(
+            write_mode.merge_options(["Etwas förmlicher", "Noch kürzer"])[:2], ["Kürzer", "Förmlicher"]
+        )
         opts = write_mode.merge_options(["Förmlicher Ton", "Kürzer fassen", "Als E-Mail", "Als Notiz"])
         self.assertEqual(opts, ["Als E-Mail", "Als Notiz", "Kürzer", "Förmlicher", "Freundlicher"])
 
