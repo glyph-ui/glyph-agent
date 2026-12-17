@@ -400,6 +400,28 @@ def _handle_chat(payload, send=None):
             send({"type": "done", **result})
         return result
 
+    # Write (°_Agent): Texte formulieren, ein Modellaufruf, keine Suche/Tools.
+    # Vor dem Tool-Loop, sonst greift dort die Smalltalk-Erkennung („Hallo Herr …“).
+    if (payload or {}).get("write"):
+        from core import write_mode
+        result = write_mode.run_write(
+            message,
+            conversation_history=conversation_history,
+            images=images,
+        )
+        p = llm.get_provider()
+        used_model = getattr(p, "_active_model", None) or p.model_name
+        result = {
+            "used_provider": p.provider_name,
+            "used_model": used_model,
+            "mode": "write",
+            "pending_confirmation": False,
+            **result,
+        }
+        if send:
+            send({"type": "done", **result})
+        return result
+
     # Agentenmodus: kontrollierter Tool-Loop mit Bestätigung für Schreib-Tools.
     vault_search = (payload or {}).get("vault_search")
     if vault_search is not None:

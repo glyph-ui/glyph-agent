@@ -814,10 +814,15 @@ _RULE_BETRIEBSANWEISUNG = (
 # Vault-Namen, Pfade, Regeln und Jobs stehen auf der Web-Fläche gar nicht erst im
 # Prompt — was das Modell nicht hat, kann es nicht zusammenfassen (Test 2026-12-10).
 _WEB_SELF_DESCRIPTION = (
-    "Drei Arten, mit Glyph zu arbeiten:\n\n"
+    "Vier Arten, mit Glyph zu arbeiten:\n\n"
     "**Search** – die normale Frage.\n"
     "Glyph recherchiert im Internet und antwortet mit Quellenlinks. Deine "
     "Unterlagen sieht Glyph dabei nicht – dafür gibt es Vault.\n\n"
+    "**Write** – Texte formulieren.\n"
+    "Text oder Stichpunkte einfügen, gern mit Auftrag wie „als E-Mail“ oder „als "
+    "kurzer Bericht“. Glyph formuliert, ohne zu recherchieren, und erfindet nichts "
+    "dazu. Der fertige Text steht in einem Feld zum Kopieren, darunter Knöpfe wie "
+    "„Kürzer“ oder „Förmlicher“.\n\n"
     "**Vault** – die Suche in deinen Wissenssammlungen.\n"
     "Glyph durchsucht Auditberichte, Vorlagen, Notizen und PDFs und zeigt die "
     "Fundstellen als Liste. Jede Fundstelle ist anklickbar, du landest direkt im "
@@ -825,8 +830,8 @@ _WEB_SELF_DESCRIPTION = (
     "bezieht Glyph die Antwort genau auf diese Stelle.\n\n"
     "**Swarm** – für große Aufgaben, die belegt sein müssen.\n"
     "Glyph plant, sucht in mehreren Quellen und liefert das Ergebnis mit Fundstellen.\n\n"
-    "Faustregel: Antwort gesucht → Search · Fundstelle gesucht → Vault · "
-    "groß und belegpflichtig → Swarm."
+    "Faustregel: Antwort gesucht → Search · Text formulieren → Write · "
+    "Fundstelle gesucht → Vault · groß und belegpflichtig → Swarm."
 )
 
 _WEB_SELF_RULE = (
@@ -1422,7 +1427,7 @@ def _drop_sources_for_help(result):
     return result
 
 
-_WEB_HELP_PLACEHOLDER = "(Hilfe zu Search, Vault und Swarm gezeigt.)"
+_WEB_HELP_PLACEHOLDER = "(Hilfe zu Search, Write, Vault und Swarm gezeigt.)"
 
 
 def _web_shrink_help_answers(history):
