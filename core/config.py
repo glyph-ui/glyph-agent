@@ -66,10 +66,13 @@ def _test_log_file():
     return path
 
 
-# GLYPH_LOG_FILE setzt den Pfad ausdrücklich (auch in Tests).
+# Aktionsprotokoll ist im Betrieb AUS (Datensparsamkeit, 2026-12-19): es
+# enthielt Suchbegriffe und gelesene Pfade und wurde von nichts gelesen.
+# Zur Fehlersuche zeitweise einschalten: GLYPH_LOG_FILE=<pfad> (z. B. LIVE_LOG_FILE).
+# Tests schreiben in ein Wegwerf-Log, damit log-bezogene Tests weiter prüfen.
 LOG_FILE = (
     os.environ.get("GLYPH_LOG_FILE")
-    or (_test_log_file() if _running_tests() else LIVE_LOG_FILE)
+    or (_test_log_file() if _running_tests() else "")
 )
 
 # --- Modell-Runtime (B+, Stand 2026-08-05; CODE-Modus C′ 2026-08-07) ---
@@ -284,6 +287,7 @@ BLOCKED_DIRS = [
 
 def ensure_dirs():
     """Legt benötigte Verzeichnisse an, falls sie fehlen."""
-    for d in (BACKUP_DIR, CODE_BACKUP_DIR, os.path.dirname(LOG_FILE)):
-        os.makedirs(d, exist_ok=True)
+    for d in (BACKUP_DIR, CODE_BACKUP_DIR, os.path.dirname(LOG_FILE) if LOG_FILE else ""):
+        if d:
+            os.makedirs(d, exist_ok=True)
     return True

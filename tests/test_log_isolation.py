@@ -25,5 +25,27 @@ class LogIsolationTests(unittest.TestCase):
         self.assertEqual(log.read_recent(1)[-1]["action"], "log_isolation_probe")
 
 
+class LiveLogOffTests(unittest.TestCase):
+    def test_live_operation_keeps_no_action_log(self):
+        import subprocess
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = {k: v for k, v in os.environ.items() if k != "GLYPH_LOG_FILE"}
+        out = subprocess.run(
+            [sys.executable, "-c", "from core import config; print(repr(config.LOG_FILE))"],
+            cwd=root, env=env, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertEqual(out, "''")
+
+    def test_log_is_noop_without_file(self):
+        old = config.LOG_FILE
+        try:
+            config.LOG_FILE = ""
+            log.log("nichts_speichern")
+            self.assertEqual(log.read_recent(5), [])
+        finally:
+            config.LOG_FILE = old
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,12 @@ from . import config
 
 
 def log(action, **context):
-    """Fügt einen Protokolleintrag hinzu. Wirft bei Fehlern nicht."""
+    """Fügt einen Protokolleintrag hinzu. Wirft bei Fehlern nicht.
+
+    Ohne LOG_FILE (Betrieb) wird nichts gespeichert.
+    """
+    if not config.LOG_FILE:
+        return
     entry = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "action": action,
@@ -29,7 +34,7 @@ def log(action, **context):
 
 def read_recent(limit=50):
     """Liest die letzten Einträge zurück (für Übersicht/Debug)."""
-    if not os.path.exists(config.LOG_FILE):
+    if not config.LOG_FILE or not os.path.exists(config.LOG_FILE):
         return []
     entries = []
     with open(config.LOG_FILE, encoding="utf-8") as f:
