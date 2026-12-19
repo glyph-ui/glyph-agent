@@ -35,5 +35,11 @@ class SkillContextTests(unittest.TestCase):
             self.assertTrue(tool_loop._skill_active())
 
 
+    def test_trace_marks_searched(self):
+        self.assertFalse(tool_loop._build_trace([], [])["searched"])
+        hit = [{"tool": "WebSearch", "result": {"results": []}}]
+        self.assertTrue(tool_loop._build_trace([], hit)["searched"])
+
+
 if __name__ == "__main__":
     unittest.main()

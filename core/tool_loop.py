@@ -239,6 +239,9 @@ def _build_trace(tool_calls, tool_results=None, fallback_used=None, steps=None, 
         "retrieval": _build_retrieval_trace(tool_results),
         "sources": _build_sources_trace(tool_results),
         "steps": list(steps or []),
+        # Lief überhaupt eine Suche/ein Werkzeug? Sonst zeigt die UI nicht
+        # „Vault-Recall · keine Quellen gefunden“ (z. B. bei /5-whys).
+        "searched": bool(tool_results),
         "request_id": "local",  # lokale Verarbeitung: keine externe Request-ID verfügbar
     }
 
