@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextvars
 import json
 import os
+import unicodedata
 from contextlib import contextmanager
 
 _surface = contextvars.ContextVar("glyph_surface", default="desk")
@@ -85,7 +86,9 @@ def _norm(p) -> str:
             out.pop()
             continue
         out.append(seg)
-    return "/".join(out)
+    # macOS liefert Umlaute zerlegt (NFD), getippte Pfade sind meist NFC.
+    # Ohne Angleich griff eine Sperre auf „…/Büro.pdf“ nur in einer Form.
+    return unicodedata.normalize("NFC", "/".join(out))
 
 
 def _vault_roots():

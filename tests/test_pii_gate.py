@@ -213,6 +213,16 @@ class WebSurfaceTests(unittest.TestCase):
         self.assertFalse(ok("Privat/x.md"))
         self.assertFalse(ok("Wissen/../Privat/x.md"))
 
+    def test_umlaut_paths_both_forms(self):
+        import unicodedata as ud
+        scope = {"vaults": ["Wissen"], "denyPaths": [ud.normalize("NFD", "A/Büro.pdf")]}
+        for form in ("NFC", "NFD"):
+            self.assertFalse(self.ws.path_allowed(ud.normalize(form, "Wissen/A/Büro.pdf"), scope))
+        scope = {"vaults": ["Wissen"], "denyPaths": [ud.normalize("NFC", "A/Büro.pdf")]}
+        for form in ("NFC", "NFD"):
+            self.assertFalse(self.ws.path_allowed(ud.normalize(form, "Wissen/A/Büro.pdf"), scope))
+        self.assertTrue(self.ws.path_allowed("Wissen/A/Bureau.pdf", scope))
+
     def test_denied_only_on_web(self):
         self.assertFalse(self.ws.denied("Privat/x.md"))  # Desktop: alles wie bisher
         with self.ws.activate("web"):
