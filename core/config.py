@@ -29,7 +29,48 @@ def reload_vault_paths():
 BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vault", "backups")
 
 # Protokoll-/Log-Datei (JSON-Lines) für alle Aktionen.
-LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs", "actions.jsonl")
+LIVE_LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs", "actions.jsonl")
+
+
+def _running_tests():
+    """True unter unittest/pytest oder beim direkten Start einer Testdatei."""
+    import sys
+
+    main = sys.modules.get("__main__")
+    f = os.path.abspath(getattr(main, "__file__", "") or "")
+    if f.endswith(os.path.join("unittest", "__main__.py")):
+        return True
+    if "pytest" in sys.modules and "pytest" in f:
+        return True
+    return os.sep + "tests" + os.sep in f
+
+
+def _test_log_file():
+    """Wegwerf-Log für Testläufe; wird beim Prozessende gelöscht.
+
+    Vorher schrieben Testläufe hunderte Einträge pro Minute ins Live-Log
+    und verfälschten jede Auswertung (Modellvergleich, Ausfälle).
+    """
+    import atexit
+    import tempfile
+
+    path = os.path.join(tempfile.gettempdir(), f"glyph-test-actions-{os.getpid()}.jsonl")
+
+    def _drop():
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    atexit.register(_drop)
+    return path
+
+
+# GLYPH_LOG_FILE setzt den Pfad ausdrücklich (auch in Tests).
+LOG_FILE = (
+    os.environ.get("GLYPH_LOG_FILE")
+    or (_test_log_file() if _running_tests() else LIVE_LOG_FILE)
+)
 
 # --- Modell-Runtime (B+, Stand 2026-08-05; CODE-Modus C′ 2026-08-07) ---
 # Betriebsart:
