@@ -13,7 +13,7 @@ class UsageMeterTest(unittest.TestCase):
             "usage": {"prompt_tokens": 1000, "completion_tokens": 250, "total_tokens": 1250},
         })
         self.assertEqual(n, 1250)
-        self.assertEqual(snapshot(), {"input": 1000, "output": 250, "total": 1250})
+        self.assertEqual(snapshot(), {"input": 1000, "output": 250, "total": 1250, "cost_usd": 0.0})
 
     def test_second_call_accumulates(self):
         add_payload({"usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}})
@@ -36,9 +36,23 @@ class UsageMeterTest(unittest.TestCase):
         self.assertEqual(snapshot()["total"], 0)
 
     def test_reset_clears(self):
-        add_payload({"usage": {"total_tokens": 50}})
+        add_payload({"usage": {"total_tokens": 50, "cost": 0.01}})
         reset()
         self.assertEqual(snapshot()["total"], 0)
+        self.assertEqual(snapshot()["cost_usd"], 0.0)
+
+    def test_cost_accumulates_across_calls(self):
+        # Form wie OpenRouter sie liefert (Probe 2026-12-19, Mistral 5 Nano).
+        add_payload({"usage": {"prompt_tokens": 20, "completion_tokens": 5,
+                               "total_tokens": 25, "cost": 1.8e-06}})
+        add_payload({"usage": {"prompt_tokens": 4000, "completion_tokens": 300,
+                               "total_tokens": 4300, "cost": 0.00034}})
+        self.assertAlmostEqual(snapshot()["cost_usd"], 0.0003418, places=9)
+
+    def test_bad_cost_values_count_zero(self):
+        for bad in (None, "x", -1, float("nan"), float("inf")):
+            add_payload({"usage": {"total_tokens": 1, "cost": bad}})
+        self.assertEqual(snapshot()["cost_usd"], 0.0)
 
 
 if __name__ == "__main__":
