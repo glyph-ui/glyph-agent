@@ -25,6 +25,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Fehlt beim vollen Lauf mehr als dieser Anteil, wird nicht aufgeräumt (Vault weg?).
+PRUNE_MAX_SHARE = 0.25
 sys.path.insert(0, ROOT)
 
 from core import (  # noqa: E402
@@ -261,6 +263,19 @@ def main():
         if cur.rowcount:
             print(f"Migration: {cur.rowcount} Dateien ohne Chunks werden neu geprüft", flush=True)
         conn.commit()
+        # Aufräumen nur beim vollen Lauf: Teil-Läufe (--root/--filelist/--limit)
+        # sehen nicht alle Dateien und würden den Rest fälschlich entfernen.
+        if not (args.root or args.filelist or args.limit):
+            keep = {vault_tools.canon_vault_path(f) for f in files}
+            known = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+            would = sum(1 for (p,) in conn.execute("SELECT path FROM files") if p not in keep)
+            if known and would > max(50, known * PRUNE_MAX_SHARE):
+                print(f"Aufräumen übersprungen: {would} von {known} Dateien fehlen — "
+                      f"Vault nicht erreichbar? (Grenze {PRUNE_MAX_SHARE:.0%})", flush=True)
+            else:
+                gone = pdf_index.prune(conn, keep)
+                if gone:
+                    print(f"Aufgeräumt: {len(gone)} Dateien nicht mehr im Freigabebereich", flush=True)
     todo = []
     for abs_path in files:
         canon = vault_tools.canon_vault_path(abs_path)
@@ -356,6 +371,11 @@ def main():
     print(f"\nFertig in {(time.time()-t0)/60:.1f} min: "
           f"{done} Dateien, {chunks_n} neue Chunks ({skipped_chunks} Duplikate übersprungen), "
           f"{chars_n/1e6:.1f} Mio Zeichen, {errors} Fehler", flush=True)
+    if not (args.root or args.filelist or args.limit):
+        res = pdf_index.compact(conn)
+        if res.get("compacted"):
+            print(f"Vektordatei verdichtet: {res['rows']} → {res['live']} Zeilen, "
+                  f"{res['freed_mb']} MB frei", flush=True)
     print(json_stats(), flush=True)
     return 0
 

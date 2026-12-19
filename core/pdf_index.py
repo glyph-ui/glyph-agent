@@ -264,6 +264,92 @@ def add_file(conn, path, title, chunks, vectors, file_meta=None):
             "vec_row": start, "dup_of": dup_of}
 
 
+def prune(conn, keep_paths):
+    """Entfernt Dateien, die nicht mehr im Freigabebereich liegen.
+
+    Gelöscht oder aus dem Bereich gefallen (z. B. Vault auf privat gestellt):
+    ohne Aufräumen bleiben ihre Chunks für immer im Index. Duplikate, deren
+    Inhalt nur über die entfernte Datei auffindbar war, werden zur Neuprüfung
+    markiert (status 'stale') — der nächste Lauf indexiert sie selbst.
+    Liefert die entfernten Pfade.
+    """
+    keep = set(keep_paths)
+    gone = {p for (p,) in conn.execute("SELECT path FROM files") if p not in keep}
+    gone |= {p for (p,) in conn.execute("SELECT DISTINCT path FROM docs") if p not in keep}
+    for p in sorted(gone):
+        conn.execute("DELETE FROM docs WHERE path=?", (p,))
+        conn.execute("DELETE FROM files WHERE path=?", (p,))
+        conn.execute(
+            "UPDATE files SET status='stale', dup_of=NULL WHERE dup_of=?", (p,)
+        )
+    if gone:
+        _bump(conn)
+    conn.commit()
+    return sorted(gone)
+
+
+def vector_usage(conn):
+    """(Zeilen in der Vektordatei, davon noch genutzt)."""
+    _db, binp = paths()
+    n = os.path.getsize(binp) // (DIM * 4) if os.path.isfile(binp) else 0
+    live = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+    return n, int(live)
+
+
+def compact(conn, min_dead=0.3):
+    """Schreibt die Vektordatei ohne tote Zeilen neu.
+
+    add_file hängt nur an; ersetzte oder entfernte Chunks bleiben als tote
+    Zeilen stehen, und jede Suche rechnet über die ganze Datei. Läuft nur,
+    wenn mindestens `min_dead` der Zeilen tot sind.
+    """
+    import numpy as np
+
+    _db, binp = paths()
+    n, live = vector_usage(conn)
+    dead = n - live
+    if n == 0 or dead <= 0 or dead / n < min_dead:
+        return {"compacted": False, "rows": n, "live": live}
+    rows = conn.execute("SELECT rowid_, vec_row FROM docs ORDER BY vec_row").fetchall()
+    if any(not (0 <= r[1] < n) for r in rows):
+        raise ValueError("vec_row außerhalb der Vektordatei — Index prüfen, nicht verdichten")
+    V = np.memmap(binp, dtype=np.float32, mode="r", shape=(n, DIM))
+    tmp = binp + ".compact"
+    step = 4096
+    with open(tmp, "wb") as fh:
+        for i in range(0, len(rows), step):
+            idx = np.asarray([r[1] for r in rows[i:i + step]], dtype=np.int64)
+            fh.write(np.ascontiguousarray(V[idx], dtype=np.float32).tobytes())
+        fh.flush()
+        os.fsync(fh.fileno())
+    del V
+    if os.path.getsize(tmp) != len(rows) * DIM * 4:
+        os.remove(tmp)
+        raise ValueError("verdichtete Vektordatei hat falsche Größe")
+    old = binp + ".old"
+    if os.path.exists(old):
+        os.remove(old)
+    os.link(binp, old)  # alte Datei bleibt erreichbar, bis die DB umgestellt ist
+    try:
+        conn.executemany(
+            "UPDATE docs SET vec_row=? WHERE rowid_=?",
+            [(new, rowid) for new, (rowid, _old) in enumerate(rows)],
+        )
+        _meta_set(conn, "next_vec_row", len(rows))
+        _bump(conn)
+        os.replace(tmp, binp)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        os.replace(old, binp)
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    os.remove(old)
+    return {"compacted": True, "rows": n, "live": live,
+            "freed_mb": round(dead * DIM * 4 / 1e6, 1)}
+
+
 def file_state(conn, path):
     row = conn.execute(
         "SELECT mtime, size, sha, status, chars, chunks, engine, dup_of, pages, ocr_pages "

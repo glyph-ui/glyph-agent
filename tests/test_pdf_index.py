@@ -52,6 +52,43 @@ class PdfIndexTests(unittest.TestCase):
         self.assertAlmostEqual(res[0]["score"], 1.0, places=4)
         self.assertGreaterEqual(res[0]["score"], res[1]["score"])
 
+    def test_prune_removes_out_of_scope_and_requeues_dups(self):
+        self._add("/P/geheim.pdf", ["Auditbericht Kunde vertraulich"])
+        self._add("/V/kopie.pdf", ["Auditbericht Kunde vertraulich"])  # Duplikat
+        self._add("/V/bleibt.pdf", ["Sicherheitsschraenke Lagerung"])
+        gone = pdf_index.prune(self.conn, {"/V/kopie.pdf", "/V/bleibt.pdf"})
+        self.assertEqual(gone, ["/P/geheim.pdf"])
+        paths = {r[0] for r in self.conn.execute("SELECT path FROM docs")}
+        self.assertNotIn("/P/geheim.pdf", paths)
+        st = pdf_index.file_state(self.conn, "/V/kopie.pdf")
+        self.assertEqual(st["status"], "stale")  # wird neu indexiert
+        self.assertIsNone(st["dup_of"])
+        self.assertEqual(pdf_index.keyword_search("Auditbericht"), [])
+
+    def test_compact_drops_dead_rows_and_keeps_search(self):
+        self._add("/V/a.pdf", ["alte Fassung eins", "alte Fassung zwei"])
+        self._add("/V/a.pdf", ["neue Fassung Gefahrstoffe", "neue Fassung Brandschutz"])
+        self._add("/V/b.pdf", ["Drehmomentschluessel Pruefintervall"])
+        n, live = pdf_index.vector_usage(self.conn)
+        self.assertEqual((n, live), (5, 3))
+        before = [(r["path"], r["text"]) for r in pdf_index.search(self._vec(1), candidate_k=3)]
+        res = pdf_index.compact(self.conn, min_dead=0.3)
+        self.assertTrue(res["compacted"])
+        self.assertEqual(pdf_index.vector_usage(self.conn), (3, 3))
+        _reset_cache()
+        after = [(r["path"], r["text"]) for r in pdf_index.search(self._vec(1), candidate_k=3)]
+        self.assertEqual(before, after)
+        top = pdf_index.search(self._vec(0), candidate_k=1)[0]
+        self.assertAlmostEqual(top["score"], 1.0, places=4)
+        # neue Datei landet hinter dem verdichteten Bestand
+        self._add("/V/c.pdf", ["ganz neuer Text"])
+        self.assertEqual(pdf_index.vector_usage(self.conn), (4, 4))
+
+    def test_compact_skips_when_little_is_dead(self):
+        self._add("/V/a.pdf", ["eins", "zwei", "drei", "vier"])
+        self._add("/V/b.pdf", ["fuenf"])
+        self.assertFalse(pdf_index.compact(self.conn, min_dead=0.3)["compacted"])
+
     def test_search_empty_store_is_empty(self):
         self.assertEqual(pdf_index.search(self._vec(0), candidate_k=5), [])
 
