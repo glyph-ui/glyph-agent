@@ -880,6 +880,12 @@ def _web_role():
 
 # Basis-System-Prompt (B+: Cloud-Denker + lokales Vault-Gedächtnis)
 def _role():
+    """Rolle + gewählter Ablauf (Slash-Skill), falls die Anfrage einen mitbringt."""
+    from . import skill_context
+    return _role_base() + skill_context.prompt_suffix()
+
+
+def _role_base():
     if web_surface.is_web():
         return _web_role()
     primary = getattr(config, "AGENT_OPENROUTER_MODEL", "deepseek-v4-flash-vision-exp")
@@ -1329,6 +1335,19 @@ def _slim_web_for_local(payload, hits=3, snippet=None):
 
 
 def _is_smalltalk(text):
+    """Kein Smalltalk-Kurzweg, wenn der Nutzer einen Ablauf (Skill) gewählt hat."""
+    from . import skill_context
+    if skill_context.current():
+        return False
+    return _is_smalltalk_text(text)
+
+
+def _skill_active():
+    from . import skill_context
+    return skill_context.current() is not None
+
+
+def _is_smalltalk_text(text):
     """Kurzer Gruss/Smalltalk: Vault- UND Web-Precheck sind sinnlos.
 
     Routing/Intent stufen sonst jede Nachricht als "domain" ein und schieben
@@ -2291,6 +2310,12 @@ def _run_core(
         # Job mit festen Schritten: kein VaultFind, kein Web. Sonst antwortet
         # das Modell aus READMEs, ohne den Ordner geöffnet zu haben.
         log.log("precheck_skipped", reason="job-steps",
+                chars=len(str(user_message or "")))
+    elif _skill_active():
+        # Gewählter Ablauf (/5-whys, /grilling …): keine Pflicht-Suche vorab.
+        # Das Modell folgt der Anleitung und sucht selbst, wenn sie es verlangt
+        # (Live-Test 2026-12-19: Websuche zur Anleitung statt zur Frage).
+        log.log("precheck_skipped", reason="skill",
                 chars=len(str(user_message or "")))
     elif vault_search is False:
         # Web-Modus: NUR Internet (Exa/TinyFish). Kein Vault, kein memory-wiki.

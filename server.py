@@ -242,6 +242,13 @@ def _normalize_images(raw):
 
 
 def _handle_chat(payload, send=None):
+    """Wie _handle_chat_inner; ein mitgeschickter Ablauf (`skill`) gilt für diese Anfrage."""
+    from core import skill_context
+    with skill_context.activate((payload or {}).get("skill")):
+        return _handle_chat_inner(payload, send=send)
+
+
+def _handle_chat_inner(payload, send=None):
     try:
         config.reload_vault_paths()
     except Exception:
