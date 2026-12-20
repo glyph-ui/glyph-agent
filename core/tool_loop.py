@@ -884,8 +884,8 @@ def _web_role():
 # Basis-System-Prompt (B+: Cloud-Denker + lokales Vault-Gedächtnis)
 def _role():
     """Rolle + gewählter Ablauf (Slash-Skill), falls die Anfrage einen mitbringt."""
-    from . import skill_context
-    return _role_base() + skill_context.prompt_suffix()
+    from . import skill_context, workflow_scope
+    return _role_base() + workflow_scope.prompt_suffix() + skill_context.prompt_suffix()
 
 
 def _role_base():

@@ -17,6 +17,12 @@ HEADS = ("grok", "agent", "code", "search", "write", "swarm")
 # Eigene Ordner je °_Agent-Workflow (core/workflow_scope.py); starten ungebunden.
 WORKFLOW_HEADS = ("search", "write", "swarm")
 HEAD_MODES = frozenset({"r", "rw", "private", "unbound"})
+# Selbst angelegte Workflows (workflow_scope.create) bekommen eigene Köpfe.
+_CUSTOM_HEAD_RE = re.compile(r"^wf-[a-z0-9-]{1,60}$")
+
+
+def is_custom_head(head) -> bool:
+    return bool(_CUSTOM_HEAD_RE.match(str(head or "")))
 
 # path → (mtime, runtime store)
 _mtime_cache: Dict[str, Tuple[float, Optional[dict]]] = {}
@@ -65,6 +71,12 @@ def normalize_heads(raw, *, home_head: str, mode: str) -> Dict[str, str]:
     for h in HEADS:
         if h in raw:
             out[h] = normalize_head_mode(raw[h], fallback=base[h])
+    # Eigene Workflows: nur gebundene Köpfe speichern (fehlt = ungebunden).
+    for h, m in raw.items():
+        if is_custom_head(h):
+            mode = normalize_head_mode(m, fallback="unbound")
+            if mode != "unbound":
+                out[h] = mode
     return out
 
 

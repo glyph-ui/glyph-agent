@@ -359,7 +359,7 @@ def run_swarm(
         +         "Quellen NOTIEREN: URL direkt hinter der Aussage, höchstens eine je Aussage. "
         "Ohne Klammern, ohne Semikolon, ohne Wort 'WEB' vor der URL. "
         "Keine erfundenen Quellen. Unsicherheit sagen. stop-slop. Deutsch."
-    )
+    ) + workflow_scope.prompt_suffix()
     answer = chat(syn_sys, f"Thema: {topic}\n\nQuellen:\n{sources_block}")
     emit({"type": "step", "action": "SwarmSynthese", "status": "done"})
     if answer:

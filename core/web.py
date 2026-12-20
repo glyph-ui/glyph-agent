@@ -248,15 +248,43 @@ def web_search(query, count=5, source="both", include_domains=None, attach_top=T
     if src not in ("exa", "tinyfish", "both"):
         src = "both"
     # Workflow-Anbindungen: nur die Dienste, die der laufende Workflow nutzen darf.
+    # Eigene Quellen (Website-Listen) laufen als eigener Durchgang vor der offenen Suche.
     from . import workflow_scope
 
-    src = workflow_scope.web_source(src)
-    if src is None:
+    plan = workflow_scope.web_plan(src, include_domains)
+    if not plan:
         return []
+    if len(plan) == 1:
+        src, domains = plan[0]
+        if domains:
+            return [_without_inline(r) for r in _search_sources(query, count, src, domains)]
+        ranked = _search_ranked(query, count, src)
+        return _attach_contents(ranked, attach_top, query)
+    return _search_plan(query, count, plan, include_domains, attach_top)
+
+
+def _search_plan(query, count, plan, include_domains, attach_top):
+    """Mehrere Durchgänge (eigene Quellen + offene Suche) parallel, eigene zuerst."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run(step):
+        src, domains = step
+        try:
+            if domains:
+                return list(_search_sources(query, count, src, domains) or [])
+            return list(_search_ranked(query, count, src) or [])
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=min(4, len(plan))) as pool:
+        results = list(pool.map(run, plan))
+    merged = []
+    for rows in results:
+        merged.extend(rows)
+    rows = _dedupe_rows(merged)[: min(12, count * len(plan))]
     if include_domains:
-        return [_without_inline(r) for r in _search_sources(query, count, src, include_domains)]
-    ranked = _search_ranked(query, count, src)
-    return _attach_contents(ranked, attach_top, query)
+        return [_without_inline(r) for r in rows]
+    return _attach_contents(rows, attach_top, query)
 
 
 def _search_sources(query, count, src, include_domains):

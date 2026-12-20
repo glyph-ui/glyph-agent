@@ -185,7 +185,7 @@ def _material(message: str) -> str:
     """
     from core import workflow_scope
 
-    if workflow_scope.current() != "write":
+    if workflow_scope.base() != "write":
         return ""
     parts = []
     hits = workflow_scope.folder_context(message, top_k=4)
@@ -249,7 +249,9 @@ def run_write(message: str, conversation_history=None, images=None) -> dict:
         else:
             user_payload = user_payload + extra
     try:
-        reply = llm.chat(SYSTEM, user_payload, temperature=0.3, kind="agent")
+        from . import workflow_scope as _wfs
+
+        reply = llm.chat(SYSTEM + _wfs.prompt_suffix(), user_payload, temperature=0.3, kind="agent")
     except Exception as e:
         log.log("write_llm_fail", error=str(e)[:200])
         steps = [{"step": "answer", "status": "error", "detail": "write"}]

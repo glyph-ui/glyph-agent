@@ -123,5 +123,69 @@ class WorkflowScopeTest(unittest.TestCase):
         self.assertEqual(server._workflow_of({}), "")
 
 
+class CustomWorkflowTest(WorkflowScopeTest):
+    """Eigene Workflows und Web-Quellen: anlegen, nutzen, entfernen."""
+
+    def test_create_custom_workflow_with_own_folders(self):
+        made = workflow_scope.create({"label": "Audit", "base": "vault", "instructions": "Nur ISO 45001."})
+        wid = made["id"]
+        self.assertTrue(wid.startswith("wf-audit-"))
+        self.assertEqual(workflow_scope.load()[wid]["services"], [])  # Vault-Grundart: kein Web
+        self.vr.update_vault(self.b, {"heads": {wid: "r"}})
+        with workflow_scope.activate(wid):
+            self.assertEqual(workflow_scope.head(), wid)
+            self.assertEqual(config.VAULT_PATHS, [self.vb])
+            self.assertIn("Nur ISO 45001.", workflow_scope.prompt_suffix())
+            self.assertTrue(workflow_scope.denied(os.path.join(self.va, "x.md")))
+        with self.assertRaises(ValueError):
+            workflow_scope.create({"label": "audit", "base": "search"})  # Name doppelt
+        with self.assertRaises(ValueError):
+            workflow_scope.create({"label": "X", "base": "grok"})
+        workflow_scope.delete(wid)
+        self.assertNotIn(wid, workflow_scope.load())
+        self.assertNotIn(wid, (self.vr.get_vault(self.b) or {}).get("heads") or {})
+
+    def test_builtin_is_hidden_not_deleted(self):
+        workflow_scope.delete("write")
+        self.assertFalse(workflow_scope.load()["write"]["enabled"])
+        workflow_scope.update("write", {"enabled": True})
+        self.assertTrue(workflow_scope.load()["write"]["enabled"])
+        with self.assertRaises(ValueError):
+            workflow_scope.update("search", {"label": "Neu"})
+
+    def test_web_source_limits_search_to_sites(self):
+        from core import web
+
+        src = workflow_scope.create_service({"label": "DGUV", "domains": "https://www.dguv.de/, baua.de"})
+        sid = src["id"]
+        self.assertEqual(src["services"][sid]["domains"], ["dguv.de", "baua.de"])
+        made = workflow_scope.create({"label": "Recht", "base": "search", "services": [sid]})
+        wid = made["id"]
+        with workflow_scope.activate(wid):
+            self.assertEqual(workflow_scope.web_plan(), [("both", ["dguv.de", "baua.de"])])
+            with mock.patch.object(web, "_search_sources", return_value=[{"url": "https://dguv.de/a"}]) as ss, \
+                    mock.patch.object(web, "_search_ranked") as ranked:
+                rows = web.web_search("Leiter")
+            ranked.assert_not_called()
+            self.assertEqual(ss.call_args[0][3], ["dguv.de", "baua.de"])
+            self.assertEqual(rows[0]["url"], "https://dguv.de/a")
+        workflow_scope.update(wid, {"services": [sid, "exa"]})
+        with workflow_scope.activate(wid):
+            self.assertEqual(workflow_scope.web_plan(), [("both", ["dguv.de", "baua.de"]), ("exa", None)])
+        workflow_scope.delete_service(sid)
+        self.assertEqual(workflow_scope.load()[wid]["services"], ["exa"])
+        with self.assertRaises(ValueError):
+            workflow_scope.delete_service("exa")
+
+    def test_server_uses_named_workflow_and_its_base(self):
+        import server
+
+        wid = workflow_scope.create({"label": "Brief", "base": "write"})["id"]
+        p = server._apply_workflow_base({"workflow": wid, "vault_search": False})
+        self.assertTrue(p["write"])
+        self.assertEqual(server._workflow_of(p), wid)
+        self.assertEqual(server._workflow_of({"workflow": "wf-gibts-nicht", "swarm": True}), "swarm")
+
+
 if __name__ == "__main__":
     unittest.main()

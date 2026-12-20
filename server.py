@@ -29,8 +29,13 @@ die Tool-Orchestrierung nutzen kann, ohne die Agentenlogik selbst zu tragen.
   POST   /vaults              Anbinden {input, mode?, head?}
   PATCH  /vaults/<id>         mode|heads|primary|move|enabled|name|pins
   DELETE /vaults/<id>         Lösen
-  GET    /workflows           Workflow-Anbindungen: Dienste + Modell je Workflow
-  PATCH  /workflows/<id>      services|model (search|write|vault|swarm)
+  GET    /workflows           Workflows (eingebaut + eigene), Reihenfolge, Web-Dienste
+  POST   /workflows           eigenen Workflow anlegen {label, base, …}
+  PATCH  /workflows/<id>      label|services|model|instructions|enabled|position
+  DELETE /workflows/<id>      eigenen löschen, eingebauten ausblenden
+  POST   /websources          eigene Web-Quelle {label, domains, engine}
+  PATCH  /websources/<id>     label|domains|engine
+  DELETE /websources/<id>     Web-Quelle löschen (aus allen Workflows)
   POST   /vaults/<id>/pins    {path, label?}
   DELETE /vaults/<id>/pins    body {path}
 
@@ -243,13 +248,84 @@ def _normalize_images(raw):
     return out[:8]  # hard cap (matches UI MAX_ATTACHMENTS)
 
 
+def _workflow_route(handler, method: str, path: str) -> bool:
+    """/workflows und /websources (eigene Workflows und Web-Quellen). True = erledigt."""
+    from core import workflow_scope as wfs
+
+    parts = [p for p in path.split("/") if p]
+    if not parts or parts[0] not in ("workflows", "websources") or len(parts) > 2:
+        return False
+    kind, item = parts[0], (parts[1] if len(parts) == 2 else "")
+    payload = {}
+    if method in ("POST", "PATCH"):
+        payload, err = _read_json_body(handler)
+        if err:
+            handler._send(400, {"error": err, "ok": False})
+            return True
+    try:
+        if method == "GET" and not item:
+            out = wfs.registry()
+        elif kind == "workflows" and method == "POST" and not item:
+            out = wfs.create(payload or {})
+            out = {**wfs.registry(), "id": out["id"]}
+        elif kind == "workflows" and method == "PATCH" and item:
+            wfs.update(item, payload or {})
+            out = wfs.registry()
+        elif kind == "workflows" and method == "DELETE" and item:
+            wfs.delete(item)
+            out = wfs.registry()
+        elif kind == "websources" and method == "POST" and not item:
+            out = wfs.create_service(payload or {})
+        elif kind == "websources" and method == "PATCH" and item:
+            out = wfs.update_service(item, payload or {})
+        elif kind == "websources" and method == "DELETE" and item:
+            out = wfs.delete_service(item)
+        else:
+            handler._send(405, {"ok": False, "error": "Nicht erlaubt"})
+            return True
+        handler._send(200, {"ok": True, **out})
+    except ValueError as e:
+        handler._send(400, {"ok": False, "error": str(e)})
+    except OSError as e:
+        handler._send(500, {"ok": False, "error": f"Nicht speicherbar: {e}"})
+    return True
+
+
+def _apply_workflow_base(payload):
+    """Eigener Workflow: Ablauf-Schalter (swarm/write/vault_search) aus seiner Grundart."""
+    from core import workflow_scope as wfs
+
+    p = dict(payload or {})
+    wf = wfs.normalize_workflow(p.get("workflow"))
+    if not wf:
+        return p
+    base = wfs.base(wf)
+    p.pop("swarm", None)
+    p.pop("write", None)
+    if base == "swarm":
+        p["swarm"] = True
+    elif base == "write":
+        p["write"] = True
+    elif base == "vault":
+        p["vault_search"] = True
+    else:
+        p["vault_search"] = False
+    return p
+
+
 def _workflow_of(payload) -> str:
     """Welcher °_Agent-Workflow (UI-Modus) diese Anfrage ist.
 
+    Ausdrücklich gewählter Workflow (`workflow`, auch eigene) zuerst, sonst
     swarm → Swarm, write → Write, vault_search True → Vault, False → Search.
     Ohne Angabe (Jobs, ältere Aufrufer): "" = °_Agent allgemein.
     """
+    from core import workflow_scope as wfs
+
     p = payload or {}
+    named = wfs.normalize_workflow(p.get("workflow"))
+    if named:
+        return named
     if p.get("swarm"):
         return "swarm"
     if p.get("write"):
@@ -266,6 +342,7 @@ def _handle_chat(payload, send=None):
     """Wie _handle_chat_inner; ein mitgeschickter Ablauf (`skill`) und der
     Workflow (eigene Ordner, Dienste, Modell) gelten für diese Anfrage."""
     from core import skill_context, workflow_scope
+    payload = _apply_workflow_base(payload)
     with skill_context.activate((payload or {}).get("skill")), \
             workflow_scope.activate(_workflow_of(payload)):
         return _handle_chat_inner(payload, send=send)
@@ -559,7 +636,10 @@ def _handle_vault_find(payload):
         top_k = 8
     # "Im Ordner suchen": Treffer auf einen Ordnerbaum eingrenzen.
     folder = str((payload or {}).get("folder") or "").strip() or None
-    return vault_preview.preview_vault_hits(query, top_k=top_k, folder=folder)
+    from core import workflow_scope
+
+    with workflow_scope.activate((payload or {}).get("workflow")):
+        return vault_preview.preview_vault_hits(query, top_k=top_k, folder=folder)
 
 
 def _handle_health():
@@ -938,9 +1018,8 @@ def main():
                     self._send(200, agent_vaults.public_snapshot())
                 except Exception as e:
                     self._send(500, {"ok": False, "error": str(e)})
-            elif path in ("/workflows", "/workflows/"):
-                from core import workflow_scope
-                self._send(200, {"ok": True, "workflows": workflow_scope.load()})
+            elif _workflow_route(self, "GET", path):
+                pass
             elif path in ("/workspaces", "/workspaces/"):
                 try:
                     self._send(200, agent_workspaces.public_snapshot())
@@ -1011,20 +1090,7 @@ def main():
 
         def do_PATCH(self):
             path = self.path.split("?", 1)[0]
-            if path.startswith("/workflows/") and path.count("/") == 2:
-                from core import workflow_scope
-                wf = path.rstrip("/").split("/")[-1]
-                payload, err = _read_json_body(self)
-                if err:
-                    self._send(400, {"error": err, "ok": False})
-                    return
-                try:
-                    data = workflow_scope.update(wf, payload or {})
-                    self._send(200, {"ok": True, "workflows": data})
-                except ValueError as e:
-                    self._send(400, {"ok": False, "error": str(e)})
-                except OSError as e:
-                    self._send(500, {"ok": False, "error": f"Nicht speicherbar: {e}"})
+            if _workflow_route(self, "PATCH", path):
                 return
             if path.startswith("/tasks/") and path.count("/") == 2:
                 item_id = path.rstrip("/").split("/")[-1]
@@ -1103,6 +1169,8 @@ def main():
 
         def do_DELETE(self):
             path = self.path.split("?", 1)[0]
+            if _workflow_route(self, "DELETE", path):
+                return
             if path.startswith("/vaults/") and path.count("/") >= 2:
                 parts = path.rstrip("/").split("/")
                 if len(parts) >= 3 and parts[1] == "vaults":
@@ -1157,6 +1225,8 @@ def main():
 
         def do_POST(self):
             path = self.path.split("?", 1)[0]
+            if _workflow_route(self, "POST", path):
+                return
             if path in ("/tasks", "/tasks/"):
                 payload, err = _read_json_body(self)
                 if err:
