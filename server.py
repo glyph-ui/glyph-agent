@@ -327,15 +327,17 @@ def _workflow_of(payload) -> str:
     if named:
         return named
     if p.get("swarm"):
-        return "swarm"
-    if p.get("write"):
-        return "write"
-    vs = p.get("vault_search")
-    if vs is True:
-        return "vault"
-    if vs is False:
-        return "search"
-    return ""
+        flag = "swarm"
+    elif p.get("write"):
+        flag = "write"
+    elif p.get("vault_search") is True:
+        flag = "vault"
+    elif p.get("vault_search") is False:
+        flag = "search"
+    else:
+        flag = ""
+    # Gelöschter Workflow der Startbelegung: °_Agent allgemein.
+    return wfs.normalize_workflow(flag)
 
 
 def _handle_chat(payload, send=None):

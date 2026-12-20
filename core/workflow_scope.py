@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
 """
-Workflows von °_Agent: eingebaute und selbst angelegte, mit eigenen Ordnern,
-Web-Diensten, Modell und Anweisung.
+Workflows von °_Agent als Baukasten.
 
-Eingebaut sind Search, Write, Vault und Swarm. Jeder eigene Workflow baut auf
-einer dieser Grundarten auf (``base``) und läuft mit deren Ablauf, aber mit
-eigenem Namen, eigenen Ordnern, eigenen Diensten, eigenem Modell und einer
-eigenen Anweisung im System-Prompt. Eingebaute lassen sich ausblenden, eigene
-löschen.
+Bausteine (``base``) sind die vier Abläufe im Code: Search, Write, Vault,
+Swarm. Ein Workflow wird aus einem Baustein zusammengesteckt und hat eigenen
+Namen, eigene Beschreibung, eigene Ordner, eigene Dienste, eigenes Modell und
+eine eigene Anweisung im System-Prompt. Jeder Workflow lässt sich löschen —
+auch die vier der Startbelegung (Kennungen search, write, vault, swarm).
 
   * Ordner: je Workflow ein Kopf in ~/.glyph/vaults.json (heads.<id>).
-    Der eingebaute Vault nutzt heads.agent — die bisherigen °_Agent-Rechte.
+    Der Workflow „vault“ der Startbelegung nutzt heads.agent — die
+    bisherigen °_Agent-Rechte; sein Löschen ändert an denen nichts.
   * Web-Dienste: Exa und TinyFish (offene Suche) sowie eigene Quellen, die
     die Suche auf bestimmte Websites begrenzen (Website-Liste + Suchmaschine).
   * Alles andere: ~/.glyph/workflows.json.
@@ -39,6 +39,22 @@ SERVICES = ENGINES
 FOLDER_HEADS = ("search", "write", "swarm")
 
 BUILTIN_LABELS = {"search": "Search", "write": "Write", "vault": "Vault", "swarm": "Swarm"}
+
+# Bausteine: was der Ablauf im Code kann (fest, nur zur Auswahl).
+MODULES = {
+    "search": "Sucht im Web und in angebundenen Ordnern und antwortet mit Quellen.",
+    "write": "Formuliert Texte wie E-Mails, Berichte oder Notizen; Ordner und Dienste liefern Material.",
+    "vault": "Durchsucht Ordner und zeigt Fundstellen, die man in die nächste Frage mitnehmen kann.",
+    "swarm": "Plant Suchanfragen, sucht in mehreren Quellen und schreibt einen Bericht mit Belegen.",
+}
+
+# Startbelegung: je Baustein ein Workflow, wie es vorher fest eingebaut war.
+SEED_DESCRIPTIONS = {
+    "search": "Antwort gesucht.",
+    "write": "Text formulieren, ohne Recherche.",
+    "vault": "Fundstelle in deinen Ordnern gesucht (Rechte von °_Agent).",
+    "swarm": "Groß und belegpflichtig.",
+}
 BUILTIN_SERVICES = {
     "exa": {"label": "Exa", "engine": "exa", "domains": []},
     "tinyfish": {"label": "TinyFish", "engine": "tinyfish", "domains": []},
@@ -54,6 +70,7 @@ DEFAULTS = {
 }
 
 MAX_LABEL = 40
+MAX_DESCRIPTION = 300
 MAX_INSTRUCTIONS = 4000
 MAX_DOMAINS = 20
 MAX_CUSTOM = 40
@@ -127,14 +144,21 @@ def _normalize(raw) -> dict:
 
     wf_raw = raw.get("workflows") if isinstance(raw.get("workflows"), dict) else {}
     workflows = {}
-    for wid in BUILTIN:
-        workflows[wid] = _entry(wid, wf_raw.get(wid), services, builtin=True)
+    seeded = int(raw.get("version") or 1) >= 2
+    if not seeded:
+        # Ohne gespeicherten Baukasten: Startbelegung (ältere Datei: deren Werte).
+        for wid in BUILTIN:
+            workflows[wid] = _entry(wid, {**(wf_raw.get(wid) or {}), "base": wid}, services)
     for wid, w in wf_raw.items():
-        if wid in BUILTIN or not is_custom_id(wid) or not wid.startswith("wf-") or not isinstance(w, dict):
+        if not isinstance(w, dict) or (wid in workflows):
             continue
-        if str(w.get("base") or "").strip().lower() not in BASES:
+        if wid not in BUILTIN and not (is_custom_id(wid) and wid.startswith("wf-")):
             continue
-        workflows[wid] = _entry(wid, w, services, builtin=False)
+        if str(w.get("base") or (wid if wid in BUILTIN else "")).strip().lower() not in BASES:
+            continue
+        if w.get("enabled") is False:
+            continue  # früher „ausgeblendet“ — im Baukasten gelöscht
+        workflows[wid] = _entry(wid, w, services)
 
     order = raw.get("order") if isinstance(raw.get("order"), list) else []
     order = [x for x in order if x in workflows]
@@ -144,23 +168,28 @@ def _normalize(raw) -> dict:
     return {"version": 2, "workflows": workflows, "order": order, "services": services}
 
 
-def _entry(wid, raw, services, *, builtin) -> dict:
+def _entry(wid, raw, services) -> dict:
     raw = raw if isinstance(raw, dict) else {}
-    base = wid if builtin else str(raw.get("base") or "").strip().lower()
-    defaults = DEFAULTS[base] if builtin else {"services": [], "model": ""}
+    seed = wid in BUILTIN
+    base = str(raw.get("base") or (wid if seed else "")).strip().lower()
+    defaults = DEFAULTS[wid] if seed else {"services": [], "model": ""}
     svc = raw.get("services", defaults["services"])
     svc = svc if isinstance(svc, list) else defaults["services"]
     wanted = {str(x).strip().lower() for x in svc}
-    # Vault (Grundart) sucht nur in Ordnern, nie im Web.
+    # Baustein Vault sucht nur in Ordnern, nie im Web.
     clean = [] if base == "vault" else [s for s in services if s in wanted]
+    desc = raw.get("description")
+    if desc is None:
+        desc = SEED_DESCRIPTIONS.get(wid, "") if seed else ""
     return {
-        "label": BUILTIN_LABELS[wid] if builtin else _clean_label(raw.get("label"), "Workflow"),
+        "label": _clean_label(raw.get("label"), BUILTIN_LABELS.get(wid, "Workflow")),
         "base": base,
-        "builtin": builtin,
-        "enabled": bool(raw.get("enabled", True)),
+        "description": str(desc or "").strip()[:MAX_DESCRIPTION],
         "services": clean,
         "model": str(raw.get("model") or "").strip()[:200],
         "instructions": str(raw.get("instructions") or "").strip()[:MAX_INSTRUCTIONS],
+        # Nur der „vault“ der Startbelegung trägt die Rechte von °_Agent.
+        "agent_rights": wid == "vault",
     }
 
 
@@ -196,7 +225,7 @@ def _write(data: dict) -> dict:
         "version": 2,
         "order": data["order"],
         "workflows": {
-            k: {kk: vv for kk, vv in v.items() if kk != "builtin"}
+            k: {kk: vv for kk, vv in v.items() if kk != "agent_rights"}
             for k, v in data["workflows"].items()
         },
         "services": {k: v for k, v in data["services"].items() if k not in BUILTIN_SERVICES},
@@ -217,6 +246,7 @@ def registry() -> dict:
         "order": data["order"],
         "services": data["services"],
         "bases": list(BASES),
+        "modules": [{"id": b, "label": BUILTIN_LABELS[b], "description": MODULES[b]} for b in BASES],
     }
 
 
@@ -228,8 +258,6 @@ def load() -> dict:
 def _patch_entry(entry: dict, patch: dict, services: dict) -> dict:
     entry = dict(entry)
     if "label" in patch:
-        if entry["builtin"]:
-            raise ValueError("Eingebaute Workflows behalten ihren Namen")
         label = _clean_label(patch["label"])
         if not label:
             raise ValueError("Name fehlt")
@@ -246,13 +274,13 @@ def _patch_entry(entry: dict, patch: dict, services: dict) -> dict:
         entry["model"] = str(patch["model"] or "").strip()[:200]
     if "instructions" in patch:
         entry["instructions"] = str(patch["instructions"] or "").strip()[:MAX_INSTRUCTIONS]
-    if "enabled" in patch:
-        entry["enabled"] = bool(patch["enabled"])
+    if "description" in patch:
+        entry["description"] = str(patch["description"] or "").strip()[:MAX_DESCRIPTION]
     return entry
 
 
 def update(wf, patch) -> dict:
-    """Workflow ändern (Name, Dienste, Modell, Anweisung, ein/aus, Position)."""
+    """Workflow ändern (Name, Beschreibung, Dienste, Modell, Anweisung, Position)."""
     wf = str(wf or "").strip().lower()
     if not isinstance(patch, dict):
         raise ValueError("Änderung fehlt")
@@ -279,24 +307,24 @@ def update(wf, patch) -> dict:
 
 
 def create(spec) -> dict:
-    """Eigenen Workflow anlegen. spec: label, base, optional services/model/instructions."""
+    """Workflow aus einem Baustein anlegen. spec: label, base, optional description/services/model/instructions."""
     spec = spec if isinstance(spec, dict) else {}
     base = str(spec.get("base") or "").strip().lower()
     if base not in BASES:
-        raise ValueError("Grundart fehlt (Search, Write, Vault oder Swarm)")
+        raise ValueError("Baustein fehlt (Search, Write, Vault oder Swarm)")
     label = _clean_label(spec.get("label"))
     if not label:
         raise ValueError("Name fehlt")
     with _lock:
         data = _copy()
-        if sum(1 for w in data["workflows"].values() if not w["builtin"]) >= MAX_CUSTOM:
-            raise ValueError("Zu viele eigene Workflows")
+        if len(data["workflows"]) >= MAX_CUSTOM:
+            raise ValueError("Zu viele Workflows")
         if any(w["label"].lower() == label.lower() for w in data["workflows"].values()):
             raise ValueError("Diesen Namen gibt es schon")
         wid = _new_id("wf", label, data["workflows"])
-        entry = {"label": label, "base": base, "builtin": False, "enabled": True,
+        entry = {"label": label, "base": base, "description": "",
                  "services": [], "model": "", "instructions": ""}
-        patch = {k: v for k, v in spec.items() if k in ("services", "model", "instructions")}
+        patch = {k: v for k, v in spec.items() if k in ("services", "model", "instructions", "description")}
         if "services" not in patch and base in ("search", "swarm"):
             patch["services"] = list(ENGINES)
         data["workflows"][wid] = _patch_entry(entry, patch, data["services"])
@@ -306,20 +334,19 @@ def create(spec) -> dict:
 
 
 def delete(wf) -> dict:
-    """Eigenen Workflow löschen (seine Ordnerrechte gehen mit), eingebauten ausblenden."""
+    """Workflow löschen. Seine Ordnerverbindungen gehen mit (die Ordner bleiben).
+
+    Der „vault“ der Startbelegung trägt die Rechte von °_Agent — die bleiben.
+    """
     wf = str(wf or "").strip().lower()
     with _lock:
         data = _copy()
-        entry = data["workflows"].get(wf)
-        if not entry:
+        if wf not in data["workflows"]:
             raise ValueError("Unbekannter Workflow")
-        if entry["builtin"]:
-            entry["enabled"] = False
-        else:
-            del data["workflows"][wf]
-            data["order"] = [x for x in data["order"] if x != wf]
+        del data["workflows"][wf]
+        data["order"] = [x for x in data["order"] if x != wf]
         out = _write(data)
-    if not entry["builtin"]:
+    if wf != "vault":
         _drop_folder_head(wf)
     return {"workflows": out["workflows"], "order": out["order"]}
 
@@ -436,7 +463,7 @@ def base(wf=None) -> str:
 
 
 def head() -> str:
-    """Ordner-Kopf des laufenden Workflows (der eingebaute Vault nutzt °_Agent)."""
+    """Ordner-Kopf des laufenden Workflows („vault“ der Startbelegung: °_Agent)."""
     wf = current()
     if not wf or wf == "vault":
         return "agent"

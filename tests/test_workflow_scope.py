@@ -145,13 +145,25 @@ class CustomWorkflowTest(WorkflowScopeTest):
         self.assertNotIn(wid, workflow_scope.load())
         self.assertNotIn(wid, (self.vr.get_vault(self.b) or {}).get("heads") or {})
 
-    def test_builtin_is_hidden_not_deleted(self):
+    def test_every_workflow_is_deletable(self):
+        workflow_scope.update("search", {"label": "Recherche", "description": "Schnell"})
+        self.assertEqual(workflow_scope.load()["search"]["label"], "Recherche")
         workflow_scope.delete("write")
-        self.assertFalse(workflow_scope.load()["write"]["enabled"])
-        workflow_scope.update("write", {"enabled": True})
-        self.assertTrue(workflow_scope.load()["write"]["enabled"])
-        with self.assertRaises(ValueError):
-            workflow_scope.update("search", {"label": "Neu"})
+        self.assertNotIn("write", workflow_scope.load())
+        # Gelöscht bleibt gelöscht (keine Startbelegung mehr nach dem ersten Speichern).
+        workflow_scope._cache.update(path=None, mtime=None, data=None)
+        self.assertNotIn("write", workflow_scope.load())
+        # Search: eigene Ordnerverbindung geht mit, der Ordner bleibt.
+        workflow_scope.delete("search")
+        self.assertEqual((self.vr.get_vault(self.a) or {}).get("heads", {}).get("search"), "unbound")
+        self.assertIsNotNone(self.vr.get_vault(self.a))
+        # Vault der Startbelegung: Rechte von °_Agent bleiben.
+        workflow_scope.delete("vault")
+        self.assertEqual((self.vr.get_vault(self.a) or {}).get("heads", {}).get("agent"), "rw")
+        mods = [m["id"] for m in workflow_scope.registry()["modules"]]
+        self.assertEqual(mods, ["search", "write", "vault", "swarm"])
+        import server
+        self.assertEqual(server._workflow_of({"vault_search": True}), "")
 
     def test_web_source_limits_search_to_sites(self):
         from core import web
