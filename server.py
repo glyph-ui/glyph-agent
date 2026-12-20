@@ -32,7 +32,10 @@ die Tool-Orchestrierung nutzen kann, ohne die Agentenlogik selbst zu tragen.
   GET    /workflows           Workflows (eingebaut + eigene), Reihenfolge, Web-Dienste
   POST   /workflows           eigenen Workflow anlegen {label, base, …}
   PATCH  /workflows/<id>      label|services|model|instructions|enabled|position
-  DELETE /workflows/<id>      eigenen löschen, eingebauten ausblenden
+  DELETE /workflows/<id>      Workflow löschen (Ordnerverbindungen gehen mit)
+  GET    /scout               Modell-Scout: Modus, Kostenrahmen, aktuelle Wahl, Ereignisse
+  PATCH  /scout               mode (auto|manual) | cap | monthly | decider
+  POST   /scout/refresh       Modelle, Preise und Verbrauch sofort neu abgleichen
   POST   /websources          eigene Web-Quelle {label, domains, engine}
   PATCH  /websources/<id>     label|domains|engine
   DELETE /websources/<id>     Web-Quelle löschen (aus allen Workflows)
@@ -248,6 +251,37 @@ def _normalize_images(raw):
     return out[:8]  # hard cap (matches UI MAX_ATTACHMENTS)
 
 
+def _scout_route(handler, method: str, path: str) -> bool:
+    """/scout: Modell-Scout (Automatik/Manuell, Kostenrahmen, Stand). True = erledigt."""
+    from core import model_scout
+
+    parts = [p for p in path.split("/") if p]
+    if not parts or parts[0] != "scout" or len(parts) > 2:
+        return False
+    sub = parts[1] if len(parts) == 2 else ""
+    try:
+        if method == "GET" and not sub:
+            handler._send(200, {"ok": True, **model_scout.status()})
+        elif method == "PATCH" and not sub:
+            payload, err = _read_json_body(handler)
+            if err:
+                handler._send(400, {"ok": False, "error": err})
+                return True
+            st = model_scout.update_settings(payload or {})
+            if model_scout.active() and not st.get("last_run"):
+                st = model_scout.refresh(force=True)
+            handler._send(200, {"ok": True, **st})
+        elif method == "POST" and sub == "refresh":
+            handler._send(200, {"ok": True, **model_scout.refresh(force=True)})
+        else:
+            handler._send(404, {"ok": False, "error": "Not found"})
+    except ValueError as e:
+        handler._send(400, {"ok": False, "error": str(e)})
+    except Exception as e:
+        handler._send(500, {"ok": False, "error": str(e)[:300]})
+    return True
+
+
 def _workflow_route(handler, method: str, path: str) -> bool:
     """/workflows und /websources (eigene Workflows und Web-Quellen). True = erledigt."""
     from core import workflow_scope as wfs
@@ -344,10 +378,25 @@ def _handle_chat(payload, send=None):
     """Wie _handle_chat_inner; ein mitgeschickter Ablauf (`skill`) und der
     Workflow (eigene Ordner, Dienste, Modell) gelten für diese Anfrage."""
     from core import skill_context, workflow_scope
+    from core import model_scout
     payload = _apply_workflow_base(payload)
     with skill_context.activate((payload or {}).get("skill")), \
-            workflow_scope.activate(_workflow_of(payload)):
-        return _handle_chat_inner(payload, send=send)
+            workflow_scope.activate(_workflow_of(payload)), \
+            model_scout.request(
+                (payload or {}).get("message", ""),
+                len((payload or {}).get("images") or []),
+            ):
+        try:
+            return _handle_chat_inner(payload, send=send)
+        finally:
+            # Echte Token je Workflow messen (Kostenschätzung der Modellwahl).
+            try:
+                from core import usage_meter
+                snap = usage_meter.snapshot()
+                model_scout.record_usage(workflow_scope.base() or "search", snap["input"], snap["output"])
+                model_scout.spend(snap.get("cost_usd"))
+            except Exception:
+                pass
 
 
 def _handle_chat_inner(payload, send=None):
@@ -1022,6 +1071,8 @@ def main():
                     self._send(500, {"ok": False, "error": str(e)})
             elif _workflow_route(self, "GET", path):
                 pass
+            elif _scout_route(self, "GET", path):
+                pass
             elif path in ("/workspaces", "/workspaces/"):
                 try:
                     self._send(200, agent_workspaces.public_snapshot())
@@ -1093,6 +1144,8 @@ def main():
         def do_PATCH(self):
             path = self.path.split("?", 1)[0]
             if _workflow_route(self, "PATCH", path):
+                return
+            if _scout_route(self, "PATCH", path):
                 return
             if path.startswith("/tasks/") and path.count("/") == 2:
                 item_id = path.rstrip("/").split("/")[-1]
@@ -1228,6 +1281,8 @@ def main():
         def do_POST(self):
             path = self.path.split("?", 1)[0]
             if _workflow_route(self, "POST", path):
+                return
+            if _scout_route(self, "POST", path):
                 return
             if path in ("/tasks", "/tasks/"):
                 payload, err = _read_json_body(self)
@@ -1543,6 +1598,12 @@ def main():
             file=sys.stderr,
         )
         sys.exit(1)
+    try:
+        from core import model_scout
+
+        model_scout.ensure_started()  # stündlicher Abgleich, nur bei Automatik aktiv
+    except Exception as e:
+        print(f"Modell-Scout nicht gestartet: {e}", file=sys.stderr)
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     # Daemon-Threads: Server-Stop wartet nicht auf hängende Chat-Worker.
     server.daemon_threads = True

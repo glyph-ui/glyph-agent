@@ -488,6 +488,76 @@ class OpenRouterProvider(ModelProvider):
             )
         return text
 
+    # ── Modell-Scout (Automatik) ─────────────────────────────────────────
+    def _auto_creds(self):
+        """(url, key) für OpenRouter-Slugs."""
+        return self.url, self.api_key
+
+    def _auto_run(self, msgs, temperature, timeout=None):
+        """Automatik: Scout wählt das Modell. None = nicht zuständig (manuelle Kette).
+
+        Nie bei festgepinntem Workflow-Modell, nie ohne Scout-Daten.
+        """
+        self.auto_reason = None
+        try:
+            from core import model_scout, workflow_scope
+        except Exception:
+            return None
+        if not model_scout.active() or workflow_scope.model():
+            return None
+        url, key = self._auto_creds()
+        if not key:
+            return None
+        text, n_img = model_scout.request_info()
+        if not n_img:
+            n_img = sum(
+                1
+                for m in msgs
+                if isinstance(m.get("content"), list)
+                for part in m["content"]
+                if isinstance(part, dict) and part.get("type") == "image_url"
+            )
+        base = workflow_scope.base() or "search"
+        plan = model_scout.plan(base, text, vision=n_img > 0, attachments=n_img)
+        if not plan:
+            return None
+        import time as _time
+
+        last_err = None
+        tried_free = plan.get("free")
+        queue = list(plan["models"])
+        while queue:
+            m = queue.pop(0)
+            t0 = _time.time()
+            try:
+                text_out = self._chat_completion(
+                    msgs, temperature, timeout=timeout, model=m, url=url, api_key=key
+                )
+            except Exception as e:
+                model_scout.record(m, _time.time() - t0, False)
+                last_err = e
+                if "HTTP 402" in str(e) and not tried_free:
+                    # Guthaben leer: sofort auf kostenlose Modelle.
+                    model_scout.mark_empty()
+                    tried_free = True
+                    plan = model_scout.plan(base, text, vision=n_img > 0, attachments=n_img)
+                    queue = list((plan or {}).get("models") or [])
+                elif model_scout.on_failure(m, e) == "gone" and not queue:
+                    # Verschwunden und Liste leer: neu planen ohne dieses Modell.
+                    plan = model_scout.plan(base, text, vision=n_img > 0, attachments=n_img) or plan
+                    queue = [x for x in (plan or {}).get("models") or [] if x != m]
+                continue
+            model_scout.record(m, _time.time() - t0, True)
+            self.last_used = "openrouter:free" if plan.get("free") else "openrouter"
+            self._active_model = m
+            self.auto_reason = plan.get("reason")
+            if hasattr(self, "used_fallback"):
+                self.used_fallback = bool(plan.get("free"))
+            return text_out
+        if last_err is not None:
+            raise last_err
+        return None
+
     def _with_free_fallback(self, messages, temperature, timeout=None):
         """Primär → Free. Setzt last_used / _active_model.
         Ohne API-Key kein Free-Versuch (gleicher Key, gleicher Fail)."""
@@ -498,6 +568,9 @@ class OpenRouterProvider(ModelProvider):
         msgs = list(messages or [])
         if msgs and str(msgs[-1].get("role") or "").lower() == "assistant":
             msgs = msgs + [{"role": "user", "content": "Fortfahren."}]
+        auto = self._auto_run(msgs, temperature, timeout=timeout)
+        if auto is not None:
+            return auto
         # Workflow-Anbindungen: eigenes Modell je Workflow (Ersatzmodell bleibt).
         try:
             from core import workflow_scope

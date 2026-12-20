@@ -76,6 +76,10 @@ class DirectProvider(OpenRouterProvider):
         # Hop-spezifisch in _hop_creds / _with_free_fallback.
         return
 
+    def _auto_creds(self):
+        """Automatik läuft immer über OpenRouter (Slugs vendor/model)."""
+        return self._or_url, self._or_key
+
     def _hop_creds(self, model):
         """(url, key, hop_name) für dieses Modell."""
         if uses_openrouter_slug(model):
@@ -84,12 +88,21 @@ class DirectProvider(OpenRouterProvider):
 
     def _with_free_fallback(self, messages, temperature, timeout=None):
         """Direct-Primär → OpenRouter-Fallback. Setzt last_used / _active_model."""
-        primary = self.model
+        # Workflow-Anbindungen: eigenes (festgepinntes) Modell je Workflow.
+        try:
+            from core import workflow_scope
+
+            primary = workflow_scope.model() or self.model
+        except Exception:
+            primary = self.model
         url, key, hop = self._hop_creds(primary)
         # Google-400 „Requests ending with a model turn“: letzte Message muss user sein.
         msgs = list(messages or [])
         if msgs and str(msgs[-1].get("role") or "").lower() == "assistant":
             msgs = msgs + [{"role": "user", "content": "Fortfahren."}]
+        auto = self._auto_run(msgs, temperature, timeout=timeout)
+        if auto is not None:
+            return auto
         last_err = None
         if key:
             try:
