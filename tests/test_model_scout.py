@@ -109,30 +109,43 @@ class ScoutTest(unittest.TestCase):
         self.assertTrue(c["measured"])
         self.assertAlmostEqual(c["per_request"], 1000 * c["in_per_m"] / 1e6 + 500 * c["out_per_m"] / 1e6, places=6)
 
-    def test_reserve_switches_free_below_low_and_back_from_high(self):
-        b = ms._load()["budget"]
-        b.update(balance=6.0, spent_since=0.0)
-        ms._budget_update(time.time())
-        self.assertEqual(ms.budget_state(), "ok")
-        ms.spend(3.5)                       # 2,50 $ übrig < 3 $
-        self.assertEqual(ms.budget_state(), "reserve")
-        self.assertTrue(ms.plan("write", "Hallo")["free"])
-        b.update(balance=4.0, spent_since=0.0)  # aufgeladen, aber unter 5 $
-        ms._budget_update(time.time())
-        self.assertEqual(ms.budget_state(), "reserve")
-        b.update(balance=10.0, spent_since=0.0)
-        ms._budget_update(time.time())
-        self.assertEqual(ms.budget_state(), "ok")
-        self.assertFalse(ms.plan("write", "Hallo")["free"])
-        # 402 ohne Kenntnis des Guthabens → leer; Aufladen hebt es auf
-        ms._last_kick = time.time()
-        ms.mark_empty()
-        self.assertEqual(ms.budget_state(), "empty")
-        ms._budget_update(time.time())      # gemerkte 10 $ zählen nach 402 nicht mehr
-        self.assertEqual(ms.budget_state(), "empty")
-        b.update(balance=20.0, spent_since=0.0)
-        ms._budget_update(time.time())
-        self.assertEqual(ms.budget_state(), "ok")
+    def test_reserve_reads_real_balance_per_request(self):
+        balance = {"v": 6.0}
+        calls = []
+
+        def fake_get(path, timeout=20):
+            calls.append(path)
+            return {"data": {"total_credits": 10.0, "total_usage": 10.0 - balance["v"]}}
+
+        orig = ms._get
+        ms._get = fake_get
+        try:
+            with ms.request("Hallo"):
+                ms.prepare()
+                ms.prepare()                 # zweiter Modellaufruf derselben Anfrage: kein neuer Abruf
+            self.assertEqual(calls, ["/credits"])
+            self.assertEqual(ms.budget_state(), "ok")
+            balance["v"] = 2.5               # unter 3 $
+            with ms.request("Hallo"):
+                ms.prepare()
+            self.assertEqual(ms.budget_state(), "reserve")
+            self.assertTrue(ms.plan("write", "Hallo")["free"])
+            balance["v"] = 4.0               # aufgeladen, aber unter 5 $
+            with ms.request("Hallo"):
+                ms.prepare()
+            self.assertEqual(ms.budget_state(), "reserve")
+            balance["v"] = 10.0
+            with ms.request("Hallo"):
+                ms.prepare()
+            self.assertEqual(ms.budget_state(), "ok")
+            self.assertFalse(ms.plan("write", "Hallo")["free"])
+            ms.mark_empty()                  # 402 mitten in der Anfrage
+            self.assertTrue(ms.plan("write", "Hallo")["free"])
+            with ms.request("Hallo"):        # nächste Anfrage liest echt: 10 $ → bezahlt
+                ms.prepare()
+            self.assertEqual(ms.budget_state(), "ok")
+        finally:
+            ms._get = orig
         with self.assertRaises(ValueError):
             ms.update_settings({"reserve_low": 5, "reserve_high": 2})
 

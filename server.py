@@ -394,7 +394,6 @@ def _handle_chat(payload, send=None):
                 from core import usage_meter
                 snap = usage_meter.snapshot()
                 model_scout.record_usage(workflow_scope.base() or "search", snap["input"], snap["output"])
-                model_scout.spend(snap.get("cost_usd"))
             except Exception:
                 pass
 
@@ -1598,12 +1597,6 @@ def main():
             file=sys.stderr,
         )
         sys.exit(1)
-    try:
-        from core import model_scout
-
-        model_scout.ensure_started()  # stündlicher Abgleich, nur bei Automatik aktiv
-    except Exception as e:
-        print(f"Modell-Scout nicht gestartet: {e}", file=sys.stderr)
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     # Daemon-Threads: Server-Stop wartet nicht auf hängende Chat-Worker.
     server.daemon_threads = True

@@ -9,28 +9,25 @@ Schalter (Einstellungen, ~/.glyph/model_scout.json):
   monthly  optionale Monatsgrenze in USD (Verbrauch laut OpenRouter /key)
   decider  Entscheidungsmodell (Decisions-API) schätzt den Schwierigkeitsgrad
 
-Ablauf im Automatik-Modus:
-  1. Alle 15 Minuten (und sofort, wenn ein Modell verschwindet) holt der Scout die Modellliste von
-     OpenRouter (Preise, Kontextfenster, Bilder, Ablaufdatum, Benchmarks von
-     Artificial Analysis), die Entscheidungsmodelle und den Verbrauch des
-     Schlüssels.
-  2. Je Workflow-Art (Search, Write, Vault, Swarm) bewertet er die Qualität
-     aus den passenden Indizes und die Kosten einer typischen Anfrage.
-  3. Gewählt wird NICHT das beste Modell, sondern der Anfang der
-     Pareto-Kante: vom günstigsten brauchbaren Modell aus geht es nur dann
-     ein Modell weiter nach oben, wenn jede Preisverdopplung mindestens
-     STEP Indexpunkte mehr bringt. Schwere Aufgaben (Entscheider) senken
-     die Schwelle, leichte heben sie. Über dem Kostenrahmen nie.
-  4. Eigene Messung: Antwortzeit und Fehlerquote je Modell. Zu langsame oder
-     wackelige Modelle fallen aus der Auswahl.
-  5. Guthaben leer (HTTP 402) oder Monatsgrenze erreicht → nur kostenlose
-     Modelle, bis ein späterer Lauf wieder bezahlen kann. Ordner mit dem
-     Recht „Privat“ liest °_Agent ohnehin nie, auch nicht für kostenlose.
-  6. Nicht auf den nächsten Lauf warten: Antwortet ein Modell nicht, kommt
-     sofort das nächste der Liste. Ist ein Modell verschwunden (z. B. von
-     kostenlos auf bezahlt umgestellt: die :free-Variante gibt es dann nicht
-     mehr) oder das Guthaben leer, fliegt es aus der Liste und der Abgleich
-     läuft sofort.
+Ablauf im Automatik-Modus — nur wenn eine Anfrage kommt, nie im Hintergrund:
+  1. Einmal je Anfrage liest der Scout das echte Guthaben bei OpenRouter
+     (/credits). Unter `reserve_low` $ nur kostenlose Modelle, ab
+     `reserve_high` $ wieder bezahlte. Monatsgrenze: Verbrauch laut /key.
+  2. Die Modellliste (Preise je Token, Kontext, Bilder, Ablaufdatum,
+     Benchmarks von Artificial Analysis, Entscheidungsmodelle) holt er bei
+     der ersten Anfrage und danach nur, wenn bei einer Anfrage die Liste
+     älter als eine Stunde ist — dann ohne die Anfrage warten zu lassen.
+  3. Je Workflow-Art (Search, Write, Vault, Swarm) zählen die passenden
+     Indizes; gewählt wird das Knie der Pareto-Kante, nie das teuerste und
+     nie über dem Kostenrahmen. Das Entscheidungsmodell stuft die
+     Schwierigkeit ein (nur bei bezahlter Wahl).
+  4. Antwortet ein Modell nicht, kommt sofort das nächste der Liste. Ist ein
+     Modell verschwunden (z. B. die :free-Variante nach Umstellung auf
+     bezahlt), fliegt es raus und die Liste wird neu geholt. HTTP 402:
+     für den Rest der Anfrage kostenlose Modelle; die nächste Anfrage liest
+     das Guthaben wieder echt.
+  5. Ordner mit dem Recht „Privat“ liest °_Agent nie, auch nicht für
+     kostenlose Modelle.
 
 Ein im Workflow eingetragenes Modell („festgepinnt“) gilt immer vor dem Scout.
 """
@@ -63,7 +60,7 @@ def _default_store():
 
 
 STORE = _default_store()
-REFRESH_S = 900
+REFRESH_S = 3600  # Modellliste: nur bei einer Anfrage, und nur wenn älter als 1 Stunde
 FREE_RETRY_S = 3600
 KICK_GAP_S = 120  # sofortiger Abgleich höchstens alle 2 Minuten
 GONE_MARKERS = ("http 404", "http 410", "no endpoints", "not a valid model", "model not found",
@@ -77,7 +74,6 @@ CAP_LABELS = {"sparsam": "Sparsam", "normal": "Normal", "grosszuegig": "Großzü
 # Der Abstand verhindert ständiges Hin und Her; der Rest bleibt als Polster.
 DEFAULT_SETTINGS = {"mode": "manual", "cap": "sparsam", "monthly": None, "decider": True,
                     "reserve_low": 3.0, "reserve_high": 5.0}
-REFRESH_FREE_S = 300  # ohne bezahlte Modelle: Guthaben alle 5 Minuten prüfen
 
 # Rangpunkte (Perzentil 0–100), die eine Preisverdopplung mindestens bringen muss.
 STEP = 8.0
@@ -112,7 +108,6 @@ DECIDER_FAMILIES = ("typesafe/jev-", "perplexity/pplx-decider-", "google/gemini-
 _request = contextvars.ContextVar("glyph_scout_request", default=None)
 _lock = threading.RLock()
 _state = None
-_thread = None
 _decision_cache = {}
 _last_kick = 0.0
 
@@ -124,7 +119,7 @@ def _empty():
         "snapshot": None,
         "stats": {},
         "budget": {"state": "ok", "since": None, "usage_monthly": None,
-                   "balance": None, "balance_at": None, "spent_since": 0.0},
+                   "balance": None, "balance_at": None},
         "events": [],
         "usage": {},
         "last_run": None,
@@ -234,8 +229,6 @@ def update_settings(patch):
             raise ValueError("„Bezahlt wieder ab“ muss mindestens so hoch sein wie „Kostenlos unter“")
         _budget_update(time.time())
         _save()
-    if active():
-        ensure_started()
     return status()
 
 
@@ -352,11 +345,43 @@ def compact_decider(raw):
 
 
 def balance():
-    """Guthaben in USD: letzter Stand von OpenRouter minus seither abgerechnete Antworten."""
+    """Guthaben in USD, wie OpenRouter es zuletzt gemeldet hat (None = unbekannt)."""
     b = _load().get("budget") or {}
-    if not isinstance(b.get("balance"), (int, float)):
-        return None
-    return round(b["balance"] - float(b.get("spent_since") or 0.0), 4)
+    return b["balance"] if isinstance(b.get("balance"), (int, float)) else None
+
+
+def read_balance():
+    """Echtes Guthaben jetzt bei OpenRouter lesen (/credits; kostet kein Guthaben).
+
+    Nur bei einer Anfrage oder auf Knopfdruck, nie im Hintergrund.
+    Mit Monatsgrenze zusätzlich den Monatsverbrauch (/key).
+    """
+    bal = usage = None
+    try:
+        cr = _get("/credits", timeout=5).get("data") or {}
+        bal = round(float(cr["total_credits"]) - float(cr["total_usage"]), 4)
+    except Exception as e:
+        _log.log("scout_balance_error", error=str(e)[:160])
+    if settings().get("monthly"):
+        try:
+            usage = (_get("/key", timeout=5).get("data") or {}).get("usage_monthly")
+        except Exception:
+            pass
+    now = time.time()
+    with _lock:
+        b = _load()["budget"]
+        if bal is not None:
+            b.update(balance=bal, balance_at=int(now))
+        if usage is not None:
+            b["usage_monthly"] = usage
+        before = b.get("state")
+        _budget_update(now)
+        if b.get("state") != before or bal is not None:
+            try:
+                _save()
+            except Exception:
+                pass
+    return bal
 
 
 def _budget_update(now):
@@ -390,7 +415,7 @@ def _budget_update(now):
         elif new == "reserve" and low <= 0:
             new = "ok"
     elif new == "empty" and b.get("since") and now - b["since"] >= FREE_RETRY_S:
-        new = "ok"  # Guthaben unbekannt: nach einer Stunde wieder versuchen
+        new = "ok"  # Guthaben nicht lesbar: nach einer Stunde wieder versuchen
     if new != state:
         b.update(state=new, since=int(now) if new != "ok" else None)
         bal_txt = f"{bal:.2f}".replace(".", ",") + " $" if bal is not None else ""
@@ -401,29 +426,11 @@ def _budget_update(now):
         }.get(new, new))
 
 
-def spend(usd):
-    """Abgerechnete Kosten einer Antwort: Guthaben sofort fortschreiben, Grenze prüfen."""
-    try:
-        usd = float(usd or 0)
-    except (TypeError, ValueError):
-        return
-    if usd <= 0:
-        return
-    with _lock:
-        b = _load()["budget"]
-        b["spent_since"] = round(float(b.get("spent_since") or 0.0) + usd, 6)
-        before = b.get("state")
-        _budget_update(time.time())
-        if b.get("state") != before:
-            _save()
-
-
 def refresh(force=False):
-    """Modelle, Entscheider, Verbrauch und Guthaben holen; Wahl neu berechnen."""
+    """Modellliste und Entscheider holen, Guthaben lesen; Wahl neu berechnen."""
     data = _load()
     now = time.time()
-    every = REFRESH_FREE_S if free_mode() else REFRESH_S
-    if not force and data.get("last_run") and now - data["last_run"] < every - 5:
+    if not force and data.get("last_run") and now - data["last_run"] < REFRESH_S - 5:
         return status()
     old = choices_overview() if data.get("snapshot") else {}
     try:
@@ -435,26 +442,12 @@ def refresh(force=False):
             data["last_run"] = now
             _save()
         return status()
-    usage = None
-    try:
-        usage = (_get("/key").get("data") or {}).get("usage_monthly")
-    except Exception:
-        pass
-    bal = None
-    try:
-        cr = _get("/credits").get("data") or {}
-        bal = round(float(cr["total_credits"]) - float(cr["total_usage"]), 4)
-    except Exception:
-        pass
     with _lock:
         data["snapshot"] = {"at": int(now), "models": models, "deciders": deciders}
         data["last_run"] = now
         data["last_error"] = ""
-        b = data["budget"]
-        b["usage_monthly"] = usage
-        if bal is not None:
-            b.update(balance=bal, balance_at=int(now), spent_since=0.0)
-        _budget_update(now)
+    read_balance()
+    with _lock:
         new = choices_overview()
         for base, row in new.items():
             was = (old.get(base) or {}).get("model")
@@ -474,7 +467,9 @@ def _in_tests():
 
 
 def kick():
-    """Sofortiger Abgleich im Hintergrund (nicht auf den Viertelstunden-Lauf warten)."""
+    """Modellliste neu holen, ohne die laufende Anfrage warten zu lassen.
+
+    Nur ausgelöst durch eine Anfrage (Liste älter als 1 Stunde, Modell verschwunden)."""
     global _last_kick
     if _in_tests():
         return False
@@ -511,28 +506,6 @@ def on_failure(mid, err):
         kick()
         return "gone"
     return "error"
-
-
-def ensure_started():
-    """Hintergrund-Lauf (alle 15 Minuten), nur solange Automatik an ist."""
-    global _thread
-    if _in_tests():
-        return
-    with _lock:
-        if _thread is not None and _thread.is_alive():
-            return
-
-        def loop():
-            while True:
-                try:
-                    if active():
-                        refresh()
-                except Exception as e:
-                    _log.log("scout_error", error=str(e)[:200])
-                time.sleep(60)
-
-        _thread = threading.Thread(target=loop, name="model-scout", daemon=True)
-        _thread.start()
 
 
 # ── Bewertung ─────────────────────────────────────────────────────────────
@@ -751,14 +724,10 @@ def mark_empty():
     """HTTP 402: Guthaben leer → kostenlose Modelle bis zum nächsten Versuch."""
     with _lock:
         b = _load()["budget"]
-        # 402 heißt: wirklich nichts mehr da — der gemerkte Stand ist veraltet.
-        if isinstance(b.get("balance"), (int, float)):
-            b.update(balance=0.0, spent_since=0.0)
         if b.get("state") != "empty":
             b.update(state="empty", since=int(time.time()))
             _event("Guthaben leer → kostenlose Modelle")
             _save()
-    kick()  # Verbrauch und Modellliste sofort neu holen
 
 
 def record(mid, secs, ok):
@@ -838,7 +807,7 @@ class request:
     und die Zahl der Bilder — nur das sieht der Entscheider."""
 
     def __init__(self, text="", images=0):
-        self._val = (str(text or "")[:4000], int(images or 0))
+        self._val = (str(text or "")[:4000], int(images or 0), {})
         self._token = None
 
     def __enter__(self):
@@ -851,7 +820,31 @@ class request:
 
 
 def request_info():
-    return _request.get() or ("", 0)
+    val = _request.get()
+    return (val[0], val[1]) if val else ("", 0)
+
+
+def prepare():
+    """Vor der Wahl, einmal je Anfrage: Guthaben echt lesen, Modellliste bei Bedarf.
+
+    Keine Arbeit ohne Anfrage: kein Hintergrundlauf, kein Mitrechnen.
+    """
+    val = _request.get()
+    seen = val[2] if val else None
+    if seen is not None and seen.get("prepared"):
+        return
+    if seen is not None:
+        seen["prepared"] = True
+    data = _load()
+    if not data.get("snapshot"):
+        refresh(force=True)  # allererste Anfrage: Liste und Guthaben holen
+        return
+    if time.time() - (data.get("last_run") or 0) >= REFRESH_S:
+        kick()  # Liste veraltet: im Hintergrund neu, diese Anfrage wartet nicht
+    b = data.get("budget") or {}
+    if seen is None and time.time() - (b.get("balance_at") or 0) < 30:
+        return  # ohne Anfrage-Rahmen (z. B. Jobs): höchstens alle 30 s lesen
+    read_balance()
 
 
 def plan(base, text="", *, vision=False, attachments=0):

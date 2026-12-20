@@ -518,6 +518,7 @@ class OpenRouterProvider(ModelProvider):
                 if isinstance(part, dict) and part.get("type") == "image_url"
             )
         base = workflow_scope.base() or "search"
+        model_scout.prepare()  # echtes Guthaben lesen (einmal je Anfrage)
         plan = model_scout.plan(base, text, vision=n_img > 0, attachments=n_img)
         if not plan:
             return None
