@@ -2151,7 +2151,8 @@ def _run_core(
             "Wenn die Frage lokale Unterlagen betrifft, sage ausdrücklich: „Search-Modus — ich "
             "sehe deine Dokumente nicht; wähle im Sendemenü „Vault“, um in deinen Unterlagen "
             "zu suchen.“ Beantworte die Frage trotzdem so gut es geht aus dem Web. "
-            "Nenne am Ende die genutzten Webquellen als Markdown-Links [Titel](URL)."
+            "Verlinke Webquellen nur dort im Text, wo du sie benutzt, als [Titel](URL); "
+            "keine Quellenliste am Ende."
             if web_only
             else ""
         )

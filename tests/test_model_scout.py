@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from core import model_scout as ms
 
@@ -165,3 +166,112 @@ class ScoutTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SubstituteIndexTests(unittest.TestCase):
+    def test_agentic_falls_back_to_coding_agent_before_intelligence(self):
+        """Fehlt agentic_index, zählt coding_agent_index (gleiche Arbeit), nicht nur Intelligenz."""
+        snap = {"at": 1, "models": [
+            {"id": "a", "idx": {"intelligence_index": 30, "coding_agent_index": 50}},
+            {"id": "b", "idx": {"intelligence_index": 30, "coding_agent_index": 20}},
+            {"id": "c", "idx": {"intelligence_index": 30}},
+        ]}
+        with mock.patch.object(ms, "_load", return_value={"snapshot": snap}):
+            ms._pct_cache["at"] = None
+            qa = ms.quality(snap["models"][0], "swarm")
+            qb = ms.quality(snap["models"][1], "swarm")
+            qc = ms.quality(snap["models"][2], "swarm")
+        self.assertGreater(qa, qb)
+        self.assertGreater(qa, qc)
+
+    def test_automation_falls_back_to_coding_agent(self):
+        snap = {"at": 2, "models": [
+            {"id": "a", "idx": {"intelligence_index": 30, "automation": 70, "non_hallucination": 80}},
+            {"id": "b", "idx": {"intelligence_index": 30, "coding_agent_index": 40, "non_hallucination": 80}},
+        ]}
+        with mock.patch.object(ms, "_load", return_value={"snapshot": snap}):
+            ms._pct_cache["at"] = None
+            self.assertIsNotNone(ms.quality(snap["models"][1], "swarm"))
+
+
+class EvalsTests(unittest.TestCase):
+    def test_fetch_evals_prefers_max_variant_and_fills_gaps(self):
+        body = {"data": [
+            {"openrouter_slug": "x/m", "aa_name": "M (Low)",
+             "benchmark_data": {"evaluations": {"aa_omniscience_non_hallucination_rate": 0.5,
+                                                 "automationbench_aa": 0.4}}},
+            {"openrouter_slug": "x/m", "aa_name": "M (Max)",
+             "benchmark_data": {"evaluations": {"aa_omniscience_non_hallucination_rate": 0.824,
+                                                 "automationbench_aa": None}}},
+        ]}
+
+        class R:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                import json
+                return json.dumps(body).encode()
+
+        with mock.patch.object(ms.urllib.request, "urlopen", return_value=R()):
+            ev = ms.fetch_evals()
+        self.assertEqual(ev["x/m"]["non_hallucination"], 82.4)
+        self.assertEqual(ev["x/m"]["automation"], 40.0)
+
+    def test_single_strong_value_does_not_win(self):
+        """Nur Nicht-Halluzination, keine Fähigkeit: darf ein vollständiges Modell nicht schlagen."""
+        snap = {"at": 3, "models": [
+            {"id": "tiny", "idx": {"non_hallucination": 92}},
+            {"id": "full", "idx": {"intelligence_index": 33, "non_hallucination": 82, "automation": 75}},
+            {"id": "z", "idx": {"intelligence_index": 20, "non_hallucination": 60, "automation": 30}},
+        ]}
+        with mock.patch.object(ms, "_load", return_value={"snapshot": snap}):
+            ms._pct_cache["at"] = None
+            for base in ("write", "vault", "search", "swarm"):
+                self.assertGreater(ms.quality(snap["models"][1], base), ms.quality(snap["models"][0], base))
+
+
+class WeightsTests(unittest.TestCase):
+    def test_parse_catalog(self):
+        js = ('x,automationbench_aa:{description:"SaaS workflow automation",fullDescription:"long",'
+              'officialLink:s,evaluator:e.t,domain:"Agentic Tool Use"},'
+              'cwe_bench_aa_refusal_rate:{description:"declined",fullDescription:"l",domain:"Vuln"}')
+        cat = ms.parse_catalog(js)
+        self.assertEqual(cat["automation"]["domain"], "Agentic Tool Use")
+        self.assertNotIn("cwe_bench_aa_refusal_rate", cat)
+
+    def test_derive_weights_from_task_scores(self):
+        models = [{"id": f"m{i}", "prompt": 1e-7, "completion": 1e-7, "ctx": 200000,
+                   "idx": {"intelligence_index": 30 + i, "automation": 50 + i, "ifbench": 40}} for i in range(6)]
+        store = {"settings": dict(ms.DEFAULT_SETTINGS), "budget": {"state": "ok"},
+                 "snapshot": {"at": 9, "models": models, "deciders": []},
+                 "catalog": {"tests": {"automation": {"desc": "SaaS automation", "domain": "Agentic Tool Use"},
+                                       "ifbench": {"desc": "Instruction following", "domain": "Instruction Following"}}}}
+        wfs = {"write": {"label": "Write", "base": "write", "description": "Text umformulieren."}}
+        answers = {"answers": {"automation": {"score": 0.2}, "ifbench": {"score": 2.8},
+                               "intelligence_index": {"score": 2.0}}}
+        with mock.patch.object(ms, "_load", return_value=store), \
+             mock.patch.object(ms, "_save"), \
+             mock.patch.object(ms, "decider", return_value="typesafe/jev-1.16"), \
+             mock.patch.object(ms, "_post", return_value=answers) as post, \
+             mock.patch("core.workflow_scope.load", return_value=wfs):
+            done = ms.derive_weights()
+            self.assertEqual(set(done["write"]), {"ifbench", "intelligence_index"})
+            self.assertGreater(done["write"]["ifbench"], done["write"]["intelligence_index"])
+            post.reset_mock()
+            ms.derive_weights()  # unverändert: kein zweiter Aufruf
+            post.assert_not_called()
+
+    def test_weights_and_catalog_survive_reload(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write('{"weights": {"write": {"q": {"ifbench": 1.0}}}, "catalog": {"tests": {}}}')
+            with mock.patch.object(ms, "STORE", path), mock.patch.object(ms, "_state", None):
+                data = ms._load()
+                self.assertEqual(data["weights"]["write"]["q"], {"ifbench": 1.0})
+                self.assertIn("catalog", data)
+

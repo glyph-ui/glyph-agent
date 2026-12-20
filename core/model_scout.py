@@ -36,6 +36,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -87,20 +88,97 @@ DIFFICULTY_LABEL = {0: "leicht", 1: "normal", 2: "anspruchsvoll", 3: "sehr schwe
 # die gemessenen Token (usage von OpenRouter), nicht mehr diese Schätzung.
 # Swarm: Plan-Aufruf (kurz) + Synthese über höchstens 12 Quellen-Ausschnitte.
 PROFILES = {
+    # non_hallucination: sagt „weiß ich nicht“ statt zu erfinden (AA-Omniscience);
+    # automation: führt mehrstufige Arbeitsabläufe aus (AutomationBench-AA).
     "search": {"tokens": (8000, 1200), "ctx": 64000, "max_s": 45,
-               "q": {"intelligence_index": 0.7, "agentic_index": 0.3},
+               "q": {"intelligence_index": 0.4, "automation": 0.3, "non_hallucination": 0.3},
                "why": "genaue Ausführung"},
     "write": {"tokens": (3000, 1500), "ctx": 32000, "max_s": 60,
-              "q": {"multilingual_index": 0.6, "intelligence_index": 0.4},
-              "why": "gutes Deutsch"},
+              "q": {"multilingual_index": 0.4, "non_hallucination": 0.4, "intelligence_index": 0.2},
+              "why": "gutes Deutsch, nichts erfunden"},
     "vault": {"tokens": (6000, 1000), "ctx": 128000, "max_s": 45,
-              "q": {"intelligence_index": 1.0},
+              "q": {"intelligence_index": 0.5, "non_hallucination": 0.5},
               "why": "genaue Fundstellen"},
     "swarm": {"tokens": (4500, 1700), "ctx": 32000, "max_s": 120,
-              "q": {"agentic_index": 0.6, "intelligence_index": 0.4},
+              "q": {"automation": 0.5, "intelligence_index": 0.3, "non_hallucination": 0.2},
               "why": "mehrstufiges Arbeiten"},
 }
 BASES = tuple(PROFILES)
+
+# Benchmark-Indizes (Artificial Analysis über OpenRouter); alle Werte werden gelesen.
+INDEX_KEYS = ("intelligence_index", "agentic_index", "coding_agent_index",
+              "decision_index", "multilingual_index")
+
+# Fehlt ein Index, zählt zuerst ein Benchmark, der dieselbe Arbeit misst:
+# mehrstufiges Arbeiten mit Werkzeugen ≈ Coding-Agent (Werkzeugaufrufe über
+# mehrere Schritte), danach Entscheiden. Erst wenn keiner da ist, die Intelligenz.
+SUBSTITUTES = {
+    "automation": ("agentic_index", "coding_agent_index", "decision_index"),
+    "agentic_index": ("coding_agent_index", "decision_index"),
+}
+
+# Einzel-Benchmarks von Artificial Analysis, wie OpenRouter sie auf den
+# Modellseiten zeigt (öffentlich, ohne Schlüssel, kostet kein Guthaben).
+# Fehlt die Datei, wählt der Scout weiter nur mit den Indizes aus /models.
+AA_EVALS_URL = "https://openrouter.ai/api/frontend/v1/public/benchmarks/artificial-analysis/all"
+EVAL_KEYS = {  # Kurznamen der Startgewichte (PROFILES); alle anderen Tests unter eigenem Namen
+    "aa_omniscience_non_hallucination_rate": "non_hallucination",
+    "automationbench_aa": "automation",
+}
+# Keine Fähigkeit (Offenheit der Gewichte) oder „weniger ist besser“ (Ablehnungsquoten).
+SKIP_KEYS = ("openness_index",)
+SKIP_SUFFIXES = ("_refusal_rate",)
+
+# ── Gewichte aus der Aufgabenbeschreibung ─────────────────────────────────
+# Was jeder Test misst, steht im Testkatalog von OpenRouter (Kurzbeschreibung,
+# Fachgebiet). Der Entscheider (jev) liest die Aufgabe eines Workflows und sagt
+# je Test, wie wichtig er dafür ist. Nur bei geänderter Beschreibung oder neuen
+# Tests — das Ergebnis wird gespeichert und gilt für jede Anfrage.
+OR_SITE = "https://openrouter.ai"
+CATALOG_S = 86400            # Katalog höchstens einmal am Tag suchen
+CATALOG_MAX_FETCH = 160      # Dateien der Webseite, die höchstens gelesen werden
+WEIGHT_LEVELS = [
+    "unwichtig für diese Aufgabe",
+    "am Rand wichtig",
+    "wichtig",
+    "entscheidend",
+]
+WEIGHT_KEEP = 1.5            # ab „wichtig“ (Mitte zwischen am Rand und wichtig)
+WEIGHT_MAX_TESTS = 6
+WEIGHT_MIN_COVER = 5         # Test muss bei so vielen bezahlbaren Modellen gemessen sein
+WEIGHT_BATCH = 12            # Fragen je Aufruf
+WEIGHT_TIMEOUT = 30
+_CAT_RE = re.compile(r'([a-z0-9_]+):\{description:"([^"]*)",fullDescription:"([^"]*)"[^}]*?domain:"([^"]*)"')
+_CHUNK_RE = re.compile(r'(?:/_next/)?static/[A-Za-z0-9_./-]*?chunks/[A-Za-z0-9_.-]+\.js')
+
+
+def _nk(key):
+    """Einheitlicher Testname: ohne Präfix „artificial_analysis_“, Kurznamen wie in PROFILES."""
+    k = str(key or "").strip()
+    if k.startswith("artificial_analysis_"):
+        k = k[len("artificial_analysis_"):]
+    return EVAL_KEYS.get(k, k)
+
+
+def _skip_key(key):
+    return key in SKIP_KEYS or key.endswith(SKIP_SUFFIXES)
+
+
+def test_label(key):
+    """Lesbarer Kurzname eines Tests für die Begründung."""
+    back = {v: k for k, v in EVAL_KEYS.items()}
+    k = back.get(key, key)
+    for pre in ("aa_",):
+        if k.startswith(pre):
+            k = k[len(pre):]
+    for suf in ("_aa",):
+        if k.endswith(suf):
+            k = k[: -len(suf)]
+    return k.replace("_", " ")
+# Mehrere Varianten je Modell (Max, High, …): die stärkste Einstellung zuerst.
+_VARIANT_ORDER = ("(max)", "(xhigh)", "(high)", "(medium)", "(low)")
+SUBSTITUTE_PENALTY = 2   # Ersatz aus derselben Aufgabe: leicht abgewertet
+FALLBACK_PENALTY = 5     # nur Intelligenz als Ersatz: stärker abgewertet
 
 # Bevorzugte Entscheider-Familien (neueste Version gewinnt), dann der günstigste.
 DECIDER_FAMILIES = ("typesafe/jev-", "perplexity/pplx-decider-", "google/gemini-decision-")
@@ -122,6 +200,8 @@ def _empty():
                    "balance": None, "balance_at": None},
         "events": [],
         "usage": {},
+        "catalog": {},   # Testkatalog (was jeder Test misst), einmal am Tag
+        "weights": {},   # Gewichte je Workflow, aus der Aufgabenbeschreibung
         "last_run": None,
         "last_error": "",
     }
@@ -263,6 +343,88 @@ def _get(path, timeout=20):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _variant_rank(name):
+    n = str(name or "").lower()
+    for i, tag in enumerate(_VARIANT_ORDER):
+        if tag in n:
+            return i
+    return len(_VARIANT_ORDER) + (1 if "non-reasoning" in n else 0)
+
+
+def fetch_evals(timeout=20):
+    """{OpenRouter-Modell-ID: {non_hallucination, automation}} in Prozent (0–100)."""
+    req = urllib.request.Request(AA_EVALS_URL, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        rows = json.loads(resp.read().decode("utf-8")).get("data") or []
+    out = {}
+    for r in sorted(rows, key=lambda x: _variant_rank(x.get("aa_name"))):
+        slug = str(r.get("openrouter_slug") or "").strip()
+        ev = ((r.get("benchmark_data") or {}).get("evaluations")) or {}
+        if not slug:
+            continue
+        cur = out.setdefault(slug, {})
+        for src, v in ev.items():
+            key = _nk(src)
+            if key in cur or _skip_key(key) or not isinstance(v, (int, float)):
+                continue
+            # Anteile (0–1) als Prozent; Indizes und Elo bleiben, wie sie sind.
+            cur[key] = round(float(v) * 100, 1) if 0 <= v <= 1 and not key.endswith(("_index", "_elo")) else float(v)
+    return {k: v for k, v in out.items() if v}
+
+
+def _site_get(path, timeout=15):
+    url = path if path.startswith("http") else f"{OR_SITE}{path if path.startswith('/') else '/' + path}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "*/*"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="ignore")
+
+
+def parse_catalog(js):
+    """{Testname: {"desc", "domain"}} aus dem Code der OpenRouter-Seite."""
+    out = {}
+    for key, short, _full, domain in _CAT_RE.findall(js or ""):
+        k = _nk(key)
+        if not _skip_key(k):
+            out[k] = {"desc": short.strip()[:160], "domain": domain.strip()[:80]}
+    return out
+
+
+def _chunk_url(path):
+    p = path if path.startswith("/") else "/" + path
+    return p if p.startswith("/_next/") else "/_next" + p
+
+
+def fetch_catalog(model_id, known_url=""):
+    """Testkatalog suchen: erst der gespeicherte Fundort, sonst den Dateien der
+    Modellseite folgen (sie lädt den Katalog erst nach). → (Fundort, Katalog)."""
+    if known_url:
+        try:
+            cat = parse_catalog(_site_get(known_url))
+            if cat:
+                return known_url, cat
+        except Exception:
+            pass
+    queue = [_chunk_url(u) for u in dict.fromkeys(_CHUNK_RE.findall(_site_get("/" + model_id)))]
+    seen = set()
+    while queue and len(seen) < CATALOG_MAX_FETCH:
+        url = queue.pop(0)
+        if url in seen:
+            continue
+        seen.add(url)
+        try:
+            js = _site_get(url)
+        except Exception:
+            continue
+        cat = parse_catalog(js)
+        if cat:
+            return url, cat
+        for ref in _CHUNK_RE.findall(js):
+            nxt = _chunk_url(ref)
+            if nxt not in seen:
+                queue.append(nxt)
+    return "", {}
+
+
 def _post(path, body, timeout=10):
     req = urllib.request.Request(
         f"{_api()}{path}",
@@ -316,8 +478,8 @@ def compact_model(raw):
     if _expires_soon(raw):
         return None
     aa = ((raw.get("benchmarks") or {}).get("artificial_analysis")) or {}
-    idx = {k: aa.get(k) for k in ("intelligence_index", "agentic_index", "multilingual_index")
-           if isinstance(aa.get(k), (int, float))}
+    idx = {_nk(k): v for k, v in aa.items()
+           if isinstance(v, (int, float)) and not _skip_key(_nk(k))}
     reasoning = raw.get("reasoning") or {}
     return {
         "id": mid,
@@ -442,11 +604,35 @@ def refresh(force=False):
             data["last_run"] = now
             _save()
         return status()
+    try:
+        evals = fetch_evals()
+    except Exception:
+        evals = {}  # ohne Einzel-Benchmarks: nur die Indizes aus /models
+    for m in models:
+        extra = evals.get(m["id"].split(":")[0])
+        if extra:
+            m["idx"] = {**(m.get("idx") or {}), **extra}
+    cat = data.get("catalog") or {}
+    if now - float(cat.get("at") or 0) > CATALOG_S:
+        probe = next((m["id"] for m in models if m.get("idx")), "")
+        try:
+            url, tests = fetch_catalog(probe, cat.get("url", "")) if probe else ("", {})
+        except Exception:
+            url, tests = "", {}
+        if tests:
+            cat = {"at": int(now), "url": url, "tests": tests}
+        else:  # nicht gefunden: den alten Katalog behalten, morgen wieder suchen
+            cat = {**cat, "at": int(now)}
     with _lock:
         data["snapshot"] = {"at": int(now), "models": models, "deciders": deciders}
+        data["catalog"] = cat
         data["last_run"] = now
         data["last_error"] = ""
     read_balance()
+    try:
+        derive_weights()
+    except Exception as e:
+        _log.log("scout_weights_error", error=str(e)[:200])
     with _lock:
         new = choices_overview()
         for base, row in new.items():
@@ -485,6 +671,29 @@ def kick():
             _log.log("scout_error", error=str(e)[:200])
 
     threading.Thread(target=run, name="model-scout-kick", daemon=True).start()
+    return True
+
+
+_last_wkick = 0.0
+
+
+def kick_weights():
+    """Gewichte neu bestimmen (Aufgabenbeschreibung geändert), ohne zu warten."""
+    global _last_wkick
+    if _in_tests():
+        return False
+    with _lock:
+        if time.time() - _last_wkick < KICK_GAP_S:
+            return False
+        _last_wkick = time.time()
+
+    def run():
+        try:
+            derive_weights()
+        except Exception as e:
+            _log.log("scout_weights_error", error=str(e)[:200])
+
+    threading.Thread(target=run, name="model-scout-weights", daemon=True).start()
     return True
 
 
@@ -537,19 +746,28 @@ def _percentile(name, val):
 def quality(model, base):
     """Rangwert 0–100 für diese Workflow-Art; None = ohne Benchmark."""
     idx = model.get("idx") or {}
-    weights = PROFILES.get(base, PROFILES["search"])["q"]
-    total, wsum = 0.0, 0.0
+    weights = weights_for(base)
+    total, wsum, found = 0.0, 0.0, 0.0
     for name, w in weights.items():
         val = idx.get(name)
         pct = _percentile(name, val) if val is not None else None
         if pct is None:
+            for sub in SUBSTITUTES.get(name, ()):
+                sv = idx.get(sub)
+                sp = _percentile(sub, sv) if sv is not None else None
+                if sp is not None:
+                    pct = sp - SUBSTITUTE_PENALTY
+                    break
+        if pct is None:
             iv = idx.get("intelligence_index")
-            if iv is None:
-                continue
-            pct = (_percentile("intelligence_index", iv) or 0) - 5  # Ersatz, leicht abgewertet
-        total += w * pct
+            if iv is not None:
+                pct = (_percentile("intelligence_index", iv) or 0) - FALLBACK_PENALTY
         wsum += w
-    return round(total / wsum, 1) if wsum else None
+        if pct is None:
+            continue  # fehlt ganz: zählt als 0 — ein einzelner guter Wert reicht nicht
+        total += w * pct
+        found += w
+    return round(total / wsum, 1) if found else None
 
 
 MEASURED_MIN = 3  # ab so vielen echten Anfragen zählen die gemessenen Token
@@ -638,34 +856,163 @@ def frontier(cands):
 
 
 def knee(front, floor=40.0):
-    """Knie der Pareto-Kante („Kneedle“): der Punkt, ab dem mehr Geld kaum
-    noch mehr Qualität bringt.
+    """Knie der Pareto-Kante: so weit hinauf, wie es sich lohnt.
 
-    Kosten auf log-Skala (Verdopplungen), beides auf 0–1 normiert; gewählt
-    wird das Modell mit dem größten Abstand über der Geraden vom günstigsten
-    zum teuersten brauchbaren Modell. Unter `floor` beginnt die Kante nie.
+    Vom ersten brauchbaren Modell (Rang ≥ `floor`) aus geht es zum nächst-
+    teureren, solange jede Kostenverdopplung mindestens STEP Rangpunkte bringt
+    (gemessen ab dem zuletzt gewählten Modell). Ein großer Sprung weiter oben
+    zählt also mit; kleine Zugewinne für viel Geld nicht.
     """
     if not front:
         return None
-    start = next((n for n, m in enumerate(front) if m["q"] >= floor), len(front) - 1)
-    pts = front[start:]
-    if len(pts) == 1:
-        return start
-    if len(pts) == 2:
-        a, b = pts
+    cur = next((n for n, m in enumerate(front) if m["q"] >= floor), len(front) - 1)
+    for j in range(cur + 1, len(front)):
+        a, b = front[cur], front[j]
         doublings = max(math.log2(max(b["cost"], 1e-9) / max(a["cost"], 1e-9)), 0.25)
-        return start + (1 if (b["q"] - a["q"]) / doublings >= STEP else 0)
-    xs = [math.log2(max(m["cost"], 1e-9)) for m in pts]
-    ys = [m["q"] for m in pts]
-    x0, x1, y0, y1 = xs[0], xs[-1], ys[0], ys[-1]
-    if x1 - x0 < 1e-9 or y1 - y0 < 1e-9:
-        return start
-    best, best_d = 0, -1.0
-    for n, (x, y) in enumerate(zip(xs, ys)):
-        d = (y - y0) / (y1 - y0) - (x - x0) / (x1 - x0)
-        if d > best_d:
-            best, best_d = n, d
-    return start + best
+        if (b["q"] - a["q"]) / doublings >= STEP:
+            cur = j
+    return cur
+
+
+def _workflow_entry(base):
+    """Laufender Workflow, wenn er zu dieser Grundart gehört; sonst der eingebaute."""
+    try:
+        from . import workflow_scope as ws
+
+        wfs = ws.load()
+        wid = ws.current()
+        if wid and wid in wfs and wfs[wid].get("base") == base:
+            return wid, wfs[wid]
+        return base, wfs.get(base) or {}
+    except Exception:
+        return base, {}
+
+
+def weights_for(base):
+    """Gewichte der Tests für den laufenden Workflow (abgeleitet), sonst Startwerte."""
+    wid, _ = _workflow_entry(base)
+    stored = (_load().get("weights") or {})
+    w = (stored.get(wid) or stored.get(base) or {}).get("q")
+    return w or PROFILES.get(base, PROFILES["search"])["q"]
+
+
+def _weight_keys():
+    """Tests, die genug bezahlbare Modelle haben und im Katalog beschrieben sind."""
+    data = _load()
+    snap = data.get("snapshot") or {}
+    cap = CAPS.get(data["settings"].get("cap"), CAPS["sparsam"]) / 1e6
+    tests = (data.get("catalog") or {}).get("tests") or {}
+    cover = {}
+    for m in snap.get("models") or []:
+        if _is_free(m) or m["prompt"] > cap or m["completion"] > cap:
+            continue
+        for k in m.get("idx") or {}:
+            cover[k] = cover.get(k, 0) + 1
+    keys = []
+    for k, n in sorted(cover.items()):
+        if n < WEIGHT_MIN_COVER:
+            continue
+        if k in tests or k.endswith("_index"):
+            keys.append(k)
+    return keys
+
+
+def _test_text(k, tests):
+    t = tests.get(k)
+    if t:
+        return f"{test_label(k)} — {t['domain']}: {t['desc']}"
+    return f"{test_label(k)} — Sammelwert von Artificial Analysis"
+
+
+def _weights_hash(entry, keys):
+    raw = "|".join(["v2", str(entry.get("base") or ""), str(entry.get("description") or "").strip(), ",".join(keys)])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def weights_stale(base):
+    """Passt die gespeicherte Gewichtung noch zur Aufgabe des laufenden Workflows?"""
+    wid, entry = _workflow_entry(base)
+    if not str(entry.get("description") or "").strip():
+        return False
+    keys = (_load().get("snapshot") or {}).get("weight_keys") or []
+    w = (_load().get("weights") or {}).get(wid) or {}
+    return bool(keys) and w.get("hash") != _weights_hash(entry, keys)
+
+
+def derive_weights(force=False):
+    """Je Workflow: aus der Aufgabenbeschreibung und dem Testkatalog die Gewichte
+    bestimmen (Entscheider, Fragetyp „score“). Nur wenn sich etwas geändert hat."""
+    did = decider()
+    if not did or free_mode():
+        return {}
+    try:
+        from . import workflow_scope as ws
+
+        wfs = ws.load()
+    except Exception:
+        return {}
+    data = _load()
+    tests = (data.get("catalog") or {}).get("tests") or {}
+    keys = _weight_keys()
+    if not keys:
+        return {}
+    with _lock:
+        (data.get("snapshot") or {})["weight_keys"] = keys
+    done = {}
+    for wid, entry in wfs.items():
+        desc = str(entry.get("description") or "").strip()
+        if not desc or entry.get("base") not in PROFILES:
+            continue
+        h = _weights_hash(entry, keys)
+        old = (data.get("weights") or {}).get(wid) or {}
+        if not force and old.get("hash") == h:
+            continue
+        scores = {}
+        for i in range(0, len(keys), WEIGHT_BATCH):
+            part = keys[i:i + WEIGHT_BATCH]
+            body = {
+                "model": did,
+                "state": {"workflow": entry.get("label") or wid, "aufgabe": desc},
+                "questions": {
+                    k: {
+                        "type": "score",
+                        "instructions": "Wie wichtig ist dieser Test, um ein Modell für die Aufgabe "
+                                        f"auszuwählen? Test: {_test_text(k, tests)}",
+                        "criteria": WEIGHT_LEVELS,
+                    }
+                    for k in part
+                },
+            }
+            res = _post("/decisions", body, timeout=WEIGHT_TIMEOUT)
+            ans = res.get("answers") if isinstance(res.get("answers"), dict) else res
+            for k in part:
+                try:
+                    scores[k] = float((ans.get(k) or {}).get("score"))
+                except (TypeError, ValueError):
+                    pass
+        if not scores:
+            continue
+        top = sorted(scores.items(), key=lambda kv: -kv[1])
+        # Je Fachgebiet nur der wichtigste Test: sonst zählt z. B. Faktentreue
+        # dreifach (Index, Genauigkeit, Nicht-Halluzination aus demselben Test).
+        keep, domains = [], set()
+        for k, v in top:
+            dom = (tests.get(k) or {}).get("domain") or k
+            if v < WEIGHT_KEEP or dom in domains:
+                continue
+            domains.add(dom)
+            keep.append((k, v))
+            if len(keep) >= WEIGHT_MAX_TESTS:
+                break
+        keep = keep or top[:2]
+        total = sum(v for _, v in keep) or 1.0
+        q = {k: round(v / total, 3) for k, v in keep}
+        with _lock:
+            data.setdefault("weights", {})[wid] = {"hash": h, "q": q, "by": did, "at": int(time.time())}
+            _event(f"{entry.get('label') or wid}: zählt " + ", ".join(test_label(k) for k in q))
+            _save()
+        done[wid] = q
+    return done
 
 
 # Schwierigkeit: wie weit über das Knie hinaus (Kostenfaktor), leicht = darunter.
@@ -841,6 +1188,14 @@ def prepare():
         return
     if time.time() - (data.get("last_run") or 0) >= REFRESH_S:
         kick()  # Liste veraltet: im Hintergrund neu, diese Anfrage wartet nicht
+    else:
+        try:
+            from . import workflow_scope as ws
+
+            if weights_stale(ws.base() or "search"):
+                kick_weights()  # Aufgabe geändert: Gewichte im Hintergrund neu bestimmen
+        except Exception:
+            pass
     b = data.get("budget") or {}
     if seen is None and time.time() - (b.get("balance_at") or 0) < 30:
         return  # ohne Anfrage-Rahmen (z. B. Jobs): höchstens alle 30 s lesen
@@ -876,6 +1231,9 @@ def plan(base, text="", *, vision=False, attachments=0):
         )
         if did:
             reason += f" · eingeschätzt von {did.split('/')[-1]}"
+        counted = list(weights_for(base))[:3]
+        if counted:
+            reason += " · zählt: " + ", ".join(test_label(k) for k in counted)
     return {"models": [m["id"] for m in ranked[:3]], "reason": reason, "free": free, "difficulty": level}
 
 

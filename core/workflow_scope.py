@@ -50,10 +50,15 @@ MODULES = {
 
 # Startbelegung: je Baustein ein Workflow, wie es vorher fest eingebaut war.
 SEED_DESCRIPTIONS = {
-    "search": "Antwort gesucht.",
-    "write": "Text formulieren, ohne Recherche.",
-    "vault": "Fundstelle in deinen Ordnern gesucht (Rechte von °_Agent).",
-    "swarm": "Groß und belegpflichtig.",
+    # Die Aufgabe eines Workflows: danach bestimmt der Modell-Scout, welche Tests zählen.
+    "search": "Fragen mit Websuche beantworten: mehrere Suchen, Seiten lesen, "
+              "Antwort auf Deutsch mit Belegen, nichts erfinden.",
+    "write": "Vorgegebenen Text auf Deutsch umformulieren oder als Brief oder E-Mail fassen, "
+             "Anweisungen genau befolgen; keine Recherche, keine Werkzeuge, keine neuen Fakten.",
+    "vault": "In eigenen Ordnern suchen, lange PDFs lesen, Fundstellen wörtlich und genau "
+             "wiedergeben, nichts erfinden.",
+    "swarm": "Große Recherche in mehreren Schritten: planen, viele Quellen suchen und lesen, "
+             "Ergebnisse zusammenführen, jede Aussage belegt.",
 }
 BUILTIN_SERVICES = {
     "exa": {"label": "Exa", "engine": "exa", "domains": []},
