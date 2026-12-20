@@ -29,6 +29,8 @@ die Tool-Orchestrierung nutzen kann, ohne die Agentenlogik selbst zu tragen.
   POST   /vaults              Anbinden {input, mode?, head?}
   PATCH  /vaults/<id>         mode|heads|primary|move|enabled|name|pins
   DELETE /vaults/<id>         Lösen
+  GET    /workflows           Workflow-Anbindungen: Dienste + Modell je Workflow
+  PATCH  /workflows/<id>      services|model (search|write|vault|swarm)
   POST   /vaults/<id>/pins    {path, label?}
   DELETE /vaults/<id>/pins    body {path}
 
@@ -241,10 +243,31 @@ def _normalize_images(raw):
     return out[:8]  # hard cap (matches UI MAX_ATTACHMENTS)
 
 
+def _workflow_of(payload) -> str:
+    """Welcher °_Agent-Workflow (UI-Modus) diese Anfrage ist.
+
+    swarm → Swarm, write → Write, vault_search True → Vault, False → Search.
+    Ohne Angabe (Jobs, ältere Aufrufer): "" = °_Agent allgemein.
+    """
+    p = payload or {}
+    if p.get("swarm"):
+        return "swarm"
+    if p.get("write"):
+        return "write"
+    vs = p.get("vault_search")
+    if vs is True:
+        return "vault"
+    if vs is False:
+        return "search"
+    return ""
+
+
 def _handle_chat(payload, send=None):
-    """Wie _handle_chat_inner; ein mitgeschickter Ablauf (`skill`) gilt für diese Anfrage."""
-    from core import skill_context
-    with skill_context.activate((payload or {}).get("skill")):
+    """Wie _handle_chat_inner; ein mitgeschickter Ablauf (`skill`) und der
+    Workflow (eigene Ordner, Dienste, Modell) gelten für diese Anfrage."""
+    from core import skill_context, workflow_scope
+    with skill_context.activate((payload or {}).get("skill")), \
+            workflow_scope.activate(_workflow_of(payload)):
         return _handle_chat_inner(payload, send=send)
 
 
@@ -433,6 +456,11 @@ def _handle_chat_inner(payload, send=None):
     vault_search = (payload or {}).get("vault_search")
     if vault_search is not None:
         vault_search = bool(vault_search)
+    if vault_search is False:
+        # Search mit eigenen Ordnern: Ordner (nur die angebundenen) plus Web.
+        from core import workflow_scope
+        if workflow_scope.has_folders():
+            vault_search = None
     vault_selected = None
     if "vault_selected" in (payload or {}):
         vault_selected = _normalize_vault_selected((payload or {}).get("vault_selected"))
@@ -910,6 +938,9 @@ def main():
                     self._send(200, agent_vaults.public_snapshot())
                 except Exception as e:
                     self._send(500, {"ok": False, "error": str(e)})
+            elif path in ("/workflows", "/workflows/"):
+                from core import workflow_scope
+                self._send(200, {"ok": True, "workflows": workflow_scope.load()})
             elif path in ("/workspaces", "/workspaces/"):
                 try:
                     self._send(200, agent_workspaces.public_snapshot())
@@ -980,6 +1011,21 @@ def main():
 
         def do_PATCH(self):
             path = self.path.split("?", 1)[0]
+            if path.startswith("/workflows/") and path.count("/") == 2:
+                from core import workflow_scope
+                wf = path.rstrip("/").split("/")[-1]
+                payload, err = _read_json_body(self)
+                if err:
+                    self._send(400, {"error": err, "ok": False})
+                    return
+                try:
+                    data = workflow_scope.update(wf, payload or {})
+                    self._send(200, {"ok": True, "workflows": data})
+                except ValueError as e:
+                    self._send(400, {"ok": False, "error": str(e)})
+                except OSError as e:
+                    self._send(500, {"ok": False, "error": f"Nicht speicherbar: {e}"})
+                return
             if path.startswith("/tasks/") and path.count("/") == 2:
                 item_id = path.rstrip("/").split("/")[-1]
                 payload, err = _read_json_body(self)

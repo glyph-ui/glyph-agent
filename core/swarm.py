@@ -272,9 +272,12 @@ def run_swarm(
 
     chat = chat_fn or llm.chat
 
+    from . import workflow_scope
+
     def _search(query, count=4):
         if search_fn:
             return search_fn(query, count)
+        # Dienste des Workflows (Exa/TinyFish) — web_search schränkt selbst ein.
         # Swarm verdichtet Treffer auf Snippets — kein Volltext-Fetch (attach_top=0).
         return web.web_search(query, count=count, source="both", attach_top=0)
 
@@ -286,14 +289,22 @@ def run_swarm(
         except Exception:
             pass
 
+    web_ok = search_fn is not None or not workflow_scope.web_off()
+    folder_hits = workflow_scope.folder_context(topic, top_k=6) if search_fn is None else []
+    if folder_hits:
+        emit({"type": "step", "action": "VaultFind", "status": "done",
+              "detail": f"{len(folder_hits)} Ordnertreffer"})
+    if not web_ok:
+        queries = []
     emit({"type": "step", "action": "SwarmPlan", "status": "start", "detail": topic[:120]})
     plan_sys = (
         "Zerlege das Thema in 2–3 öffentliche Web-Suchanfragen. "
         "Keine privaten Vault- oder Personen-Daten. "
         'Nur JSON: {"queries": ["..."]}.'
     )
-    raw_plan = chat(plan_sys, topic)
-    queries = _parse_queries(raw_plan, topic, limit=max_queries)
+    if web_ok:
+        raw_plan = chat(plan_sys, topic)
+        queries = _parse_queries(raw_plan, topic, limit=max_queries)
     emit({
         "type": "step",
         "action": "SwarmPlan",
@@ -339,10 +350,13 @@ def run_swarm(
     sources_block = "\n".join(
         f"- {h['title']} — {h['url']}\n  {h['snippet']}" for h in hits[:12]
     ) or "(keine Treffer)"
+    if folder_hits:
+        sources_block += "\n\nAus angebundenen Ordnern:\n" + workflow_scope.folder_block(folder_hits)
     syn_sys = (
         "Du bist glyph-agent. Knappen B+-Bericht schreiben. Kern zuerst. "
-        "Jede faktische Aussage mit URL aus den Quellen. "
-        "Quellen NOTIEREN: URL direkt hinter der Aussage, höchstens eine je Aussage. "
+        "Jede faktische Aussage mit URL aus den Quellen"
+        + (" oder mit dem Ordnerpfad der Ordnerquelle. " if folder_hits else ". ")
+        +         "Quellen NOTIEREN: URL direkt hinter der Aussage, höchstens eine je Aussage. "
         "Ohne Klammern, ohne Semikolon, ohne Wort 'WEB' vor der URL. "
         "Keine erfundenen Quellen. Unsicherheit sagen. stop-slop. Deutsch."
     )

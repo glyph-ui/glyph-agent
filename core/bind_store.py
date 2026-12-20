@@ -13,7 +13,9 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 MODES = frozenset({"r", "rw", "private"})
-HEADS = ("grok", "agent", "code")
+HEADS = ("grok", "agent", "code", "search", "write", "swarm")
+# Eigene Ordner je °_Agent-Workflow (core/workflow_scope.py); starten ungebunden.
+WORKFLOW_HEADS = ("search", "write", "swarm")
 HEAD_MODES = frozenset({"r", "rw", "private", "unbound"})
 
 # path → (mtime, runtime store)
@@ -45,11 +47,14 @@ def default_heads(home_head: str, mode: str) -> Dict[str, str]:
     home = home_head if home_head in HEADS else "agent"
     m = normalize_mode(mode)
     grok = "private" if m == "private" else "rw"
-    return {
+    out = {
         "grok": grok if home != "grok" else m,
         "agent": m if home == "agent" else "unbound",
         "code": m if home == "code" else "unbound",
     }
+    for h in WORKFLOW_HEADS:
+        out[h] = "unbound"
+    return out
 
 
 def normalize_heads(raw, *, home_head: str, mode: str) -> Dict[str, str]:

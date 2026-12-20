@@ -177,6 +177,49 @@ def _user_payload(message: str, conversation_history, images):
     return user_text, len(prior)
 
 
+def _material(message: str) -> str:
+    """Workflow-Anbindungen: Material aus angebundenen Ordnern und Web-Diensten.
+
+    Ohne Anbindung (Ausgangsstand) bleibt Write ein reiner Modellaufruf.
+    Ins Web gehen nur geplante, öffentliche Suchbegriffe — nie der Text selbst.
+    """
+    from core import workflow_scope
+
+    if workflow_scope.current() != "write":
+        return ""
+    parts = []
+    hits = workflow_scope.folder_context(message, top_k=4)
+    if hits:
+        parts.append("Aus angebundenen Ordnern:\n" + workflow_scope.folder_block(hits))
+    if not workflow_scope.web_off():
+        try:
+            from core import web
+            from core.swarm import _parse_queries
+
+            plan = llm.chat(
+                "Gib 1–2 öffentliche Web-Suchanfragen zum Thema dieses Schreibauftrags. "
+                "Keine Namen, Firmen oder privaten Daten. "
+                'Nur JSON: {"queries": ["..."]}.',
+                str(message or "")[:2000],
+                temperature=0.1,
+                kind="agent",
+            )
+            rows = []
+            for q in _parse_queries(plan, "", limit=2):
+                if not q:
+                    continue
+                rows.extend(web.web_search(q, count=3, source="both", attach_top=0) or [])
+            web_lines = [
+                f"- {r.get('title') or ''} — {r.get('url')}\n  {str(r.get('snippet') or '')[:300]}"
+                for r in rows if isinstance(r, dict) and r.get("url")
+            ][:6]
+            if web_lines:
+                parts.append("Aus dem Web:\n" + "\n".join(web_lines))
+        except Exception as e:
+            log.log("write_web_fail", error=str(e)[:200])
+    return "\n\n".join(parts)
+
+
 def _finish_reason() -> str:
     try:
         from core.providers.openrouter import last_finish
@@ -198,6 +241,13 @@ def run_write(message: str, conversation_history=None, images=None) -> dict:
         pass
 
     user_payload, prior_n = _user_payload(message, conversation_history, images)
+    material = _material(message)
+    if material:
+        extra = "\n\n---\nMaterial (nur verwenden, wo es passt; nichts erfinden):\n" + material
+        if isinstance(user_payload, list):
+            user_payload = list(user_payload) + [{"type": "text", "text": extra}]
+        else:
+            user_payload = user_payload + extra
     try:
         reply = llm.chat(SYSTEM, user_payload, temperature=0.3, kind="agent")
     except Exception as e:

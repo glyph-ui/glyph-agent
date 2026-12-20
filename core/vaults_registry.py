@@ -184,7 +184,16 @@ def get_vault(vid: str) -> Optional[dict]:
 
 
 def _agent_mode(item: dict, *, home_head: str) -> str:
-    return bind_store.head_mode(item, "agent", home_head=home_head)
+    """Recht von °_Agent — bzw. des laufenden Workflows (Search/Write/Swarm).
+
+    Workspaces (home_head="code") gehören nur °_Agent allgemein und Vault.
+    """
+    from . import workflow_scope
+
+    head = workflow_scope.head()
+    if head != "agent" and home_head != "agent":
+        return "unbound"
+    return bind_store.head_mode(item, head, home_head=home_head)
 
 
 def paths_for_agent() -> List[str]:
@@ -319,13 +328,12 @@ def apply_to_config() -> List[str]:
     """Schreibt live in config.VAULT_PATHS / VAULT_PATH."""
     from . import config
 
-    paths = paths_for_agent()
-    if not paths:
-        config.VAULT_PATHS = []
-        config.VAULT_PATH = ""
-    else:
-        config.VAULT_PATHS = paths
-        config.VAULT_PATH = paths[0]
+    from . import workflow_scope
+
+    with workflow_scope.activate(""):
+        paths = paths_for_agent()
+    # Grundstand °_Agent; config.VAULT_PATHS liefert je Workflow die eigenen Ordner.
+    config.set_agent_vault_paths(paths)
     return paths
 
 

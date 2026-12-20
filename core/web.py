@@ -247,6 +247,12 @@ def web_search(query, count=5, source="both", include_domains=None, attach_top=T
     src = (source or "both").strip().lower()
     if src not in ("exa", "tinyfish", "both"):
         src = "both"
+    # Workflow-Anbindungen: nur die Dienste, die der laufende Workflow nutzen darf.
+    from . import workflow_scope
+
+    src = workflow_scope.web_source(src)
+    if src is None:
+        return []
     if include_domains:
         return [_without_inline(r) for r in _search_sources(query, count, src, include_domains)]
     ranked = _search_ranked(query, count, src)

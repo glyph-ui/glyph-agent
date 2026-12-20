@@ -3,27 +3,57 @@
 Konfiguration des persönlichen lokalen Assistenten (glyph-agent).
 
 Live-SoT der Vault-Pfade ist die Registry (~/.glyph/vaults.json).
-Import-Default: VAULT_PATHS = [] — reload_vault_paths() / apply_to_config() füllt.
+Import-Default: leer — reload_vault_paths() / apply_to_config() füllt (je Workflow, s. unten).
 """
 import os
 
 # --- Vault-Pfade ---
 # Live-SoT ist die Registry (~/.glyph/vaults.json via vaults_registry).
 # Import-Default bleibt leer — reload_vault_paths() / apply_to_config() füllt.
-VAULT_PATHS = []
-VAULT_PATH = ""
+# VAULT_PATHS / VAULT_PATH sind keine festen Werte mehr: der Server bedient
+# mehrere Anfragen gleichzeitig, und Search/Write/Swarm haben eigene Ordner
+# (core/workflow_scope.py). __getattr__ liefert deshalb je laufendem Workflow
+# die passenden Ordner; ohne Workflow den Grundstand von °_Agent.
+_AGENT_VAULT_PATHS = []
+
+
+def set_agent_vault_paths(paths):
+    global _AGENT_VAULT_PATHS
+    _AGENT_VAULT_PATHS = list(paths or [])
+    # Ein direkt gesetztes VAULT_PATHS (ältere Tests) würde __getattr__ verdecken.
+    globals().pop("VAULT_PATHS", None)
+    globals().pop("VAULT_PATH", None)
+
+
+def _scoped_vault_paths():
+    try:
+        from . import workflow_scope
+
+        if workflow_scope.head() != "agent":
+            return workflow_scope.folder_paths()
+    except Exception:
+        return []
+    return list(_AGENT_VAULT_PATHS)
+
+
+def __getattr__(name):
+    if name == "VAULT_PATHS":
+        return _scoped_vault_paths()
+    if name == "VAULT_PATH":
+        paths = _scoped_vault_paths()
+        return paths[0] if paths else ""
+    raise AttributeError(name)
 
 
 def reload_vault_paths():
     """Hot-Reload aus ~/.glyph/vaults.json (Kabelsalat)."""
-    global VAULT_PATHS, VAULT_PATH
     try:
         from . import vaults_registry as _vr
 
         paths = _vr.apply_to_config()
         return paths
     except Exception:
-        return list(VAULT_PATHS)
+        return list(_AGENT_VAULT_PATHS)
 
 # Backup-Verzeichnis für Revisionen (vor jeder Schreib-Änderung).
 BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vault", "backups")

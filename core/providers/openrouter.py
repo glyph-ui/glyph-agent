@@ -498,19 +498,26 @@ class OpenRouterProvider(ModelProvider):
         msgs = list(messages or [])
         if msgs and str(msgs[-1].get("role") or "").lower() == "assistant":
             msgs = msgs + [{"role": "user", "content": "Fortfahren."}]
+        # Workflow-Anbindungen: eigenes Modell je Workflow (Ersatzmodell bleibt).
+        try:
+            from core import workflow_scope
+
+            primary = workflow_scope.model() or self.model
+        except Exception:
+            primary = self.model
         try:
             text = self._chat_completion(
-                msgs, temperature, timeout=timeout, model=self.model
+                msgs, temperature, timeout=timeout, model=primary
             )
             self.last_used = "openrouter"
-            self._active_model = self.model
+            self._active_model = primary
             return text
         except Exception as e1:
-            if not self.fallback_model or self.fallback_model == self.model:
+            if not self.fallback_model or self.fallback_model == primary:
                 raise
             log.warning(
                 "OpenRouter '%s' fehlgeschlagen (%s) — Free-Modell '%s'",
-                self.model, e1, self.fallback_model,
+                primary, e1, self.fallback_model,
             )
             text = self._chat_completion(
                 messages, temperature, timeout=timeout, model=self.fallback_model

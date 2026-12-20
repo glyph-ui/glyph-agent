@@ -149,8 +149,21 @@ def path_allowed(path, scope=None) -> bool:
     return True
 
 
+def _workflow_denied(path) -> bool:
+    """Eigene Ordner je Workflow (core/workflow_scope.py) — gilt auf Desktop und Web."""
+    try:
+        from . import workflow_scope as _wfs
+
+        return _wfs.denied(path)
+    except Exception:
+        return True
+
+
 def denied(path) -> bool:
-    """True nur bei Web-Anfragen und nicht freigegebenem Pfad. Desktop: immer False."""
+    """True bei Web-Anfragen und nicht freigegebenem Pfad, oder wenn der laufende
+    Workflow (Search/Write/Swarm) diesen Ordner nicht angebunden hat."""
+    if _workflow_denied(path):
+        return True
     if not is_web():
         return False
     try:
@@ -165,6 +178,9 @@ def denied_rel(relpath) -> bool:
     vault_tools._is_blocked bekommt auch vault-interne Pfade ohne Präfix; die
     lassen sich hier nicht zuordnen und bleiben den übrigen Prüfungen überlassen.
     """
+    norm0 = _norm(relpath)
+    if norm0 and norm0.split("/", 1)[0] in vault_names() and _workflow_denied(norm0):
+        return True
     if not is_web():
         return False
     try:

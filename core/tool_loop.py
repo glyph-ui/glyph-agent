@@ -2089,6 +2089,10 @@ def _run_core(
     if web_only:
         # Web-Modus: keine Vault-Suche, kein lokales Lesen — nur Exa/TinyFish.
         exclude.extend(_WEB_BLOCKED_TOOLS)
+    from . import workflow_scope as _wfs
+    if _wfs.web_off():
+        # Workflow ohne angebundenen Web-Dienst: keine Web-Werkzeuge anbieten.
+        exclude.extend(("WebSearch", "BrowseUrl", "FetchUrl", "ExtractUrl"))
     if _is_local_provider():
         # Lokal: nur die noetigen Werkzeuge (jede Beschreibung kostet Prefill).
         exclude.extend(_local_tool_exclude())
