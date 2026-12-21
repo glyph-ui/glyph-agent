@@ -84,6 +84,15 @@ class ScoutTest(unittest.TestCase):
             ms.update_settings({"cap": "egal"})
         self.assertIn("write", st["choices"])
 
+    def test_rating_is_off_by_default_and_not_claimed(self):
+        self.assertFalse(ms.DEFAULT_SETTINGS["decider"])
+        with mock.patch.object(ms, "_post") as post:
+            plan = ms.plan("write", "Eine Frage")
+        post.assert_not_called()  # die Frage verlässt den Mac nicht Richtung Entscheider
+        self.assertEqual(plan["difficulty"], 1)
+        self.assertNotIn("normal", plan["reason"])
+        self.assertNotIn("eingeschätzt", plan["reason"])
+
     def test_slow_or_failing_models_drop_out(self):
         ms._load()["settings"]["cap"] = "normal"
         first = ms._rank("search", 1, free=False, vision=False)[0]["id"]

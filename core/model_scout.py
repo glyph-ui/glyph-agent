@@ -7,7 +7,10 @@ Schalter (Einstellungen, ~/.glyph/model_scout.json):
            "auto"              = der Scout wählt je Workflow und Anfrage
   cap      Kostenrahmen je 1 Mio. Token: sparsam | normal | grosszuegig
   monthly  optionale Monatsgrenze in USD (Verbrauch laut OpenRouter /key)
-  decider  Entscheidungsmodell (Decisions-API) schätzt den Schwierigkeitsgrad
+  decider  Entscheidungsmodell (Decisions-API) schätzt je Frage den
+           Schwierigkeitsgrad; standardmäßig aus (jede Frage gilt als normal).
+           Die Gewichte je Workflow bestimmt es unabhängig davon.
+cap, monthly und decider stehen nicht in der Oberfläche, nur hier und über PATCH /scout.
 
 Ablauf im Automatik-Modus — nur wenn eine Anfrage kommt, nie im Hintergrund:
   1. Einmal je Anfrage liest der Scout das echte Guthaben bei OpenRouter
@@ -20,8 +23,8 @@ Ablauf im Automatik-Modus — nur wenn eine Anfrage kommt, nie im Hintergrund:
   3. Je Workflow-Art (Search, Write, Vault, Swarm) zählen die passenden
      Indizes; gewählt wird das Knie der Pareto-Kante, nie das teuerste und
      nie über dem Kostenrahmen. Das Entscheidungsmodell stuft die
-     Schwierigkeit ein (nur bei bezahlter Wahl) und sieht die Frage nur
-     geschwärzt, wie der Chat.
+     Schwierigkeit nur ein, wenn das eingeschaltet ist (und nur bei bezahlter
+     Wahl); es sieht die Frage geschwärzt, wie der Chat.
   4. Antwortet ein Modell nicht, kommt sofort das nächste der Liste. Ist ein
      Modell verschwunden (z. B. die :free-Variante nach Umstellung auf
      bezahlt), fliegt es raus und die Liste wird neu geholt. HTTP 402:
@@ -74,7 +77,7 @@ CAPS = {"sparsam": 0.5, "normal": 2.0, "grosszuegig": 10.0}
 CAP_LABELS = {"sparsam": "Sparsam", "normal": "Normal", "grosszuegig": "Großzügig"}
 # Reserve: unter `low` $ Guthaben nur kostenlose Modelle, ab `high` $ wieder bezahlte.
 # Der Abstand verhindert ständiges Hin und Her; der Rest bleibt als Polster.
-DEFAULT_SETTINGS = {"mode": "manual", "cap": "sparsam", "monthly": None, "decider": True,
+DEFAULT_SETTINGS = {"mode": "manual", "cap": "sparsam", "monthly": None, "decider": False,
                     "reserve_low": 3.0, "reserve_high": 5.0}
 
 # Rangpunkte (Perzentil 0–100), die eine Preisverdopplung mindestens bringen muss.
@@ -1269,8 +1272,9 @@ def plan(base, text="", *, vision=False, attachments=0):
         reason = f"kostenlos ({why_free}) · {why}"
     else:
         rank = f"{pick['q']:g}".replace(".", ",")
+        rated = f"{DIFFICULTY_LABEL.get(level, 'normal')} · " if did else ""
         reason = (
-            f"{why} · {DIFFICULTY_LABEL.get(level, 'normal')} · Rang {rank}/100 · "
+            f"{why} · {rated}Rang {rank}/100 · "
             f"{_usd(pick['prompt'] * 1e6)} / {_usd(pick['completion'] * 1e6)} $ je Mio. Token"
         )
         if did:
