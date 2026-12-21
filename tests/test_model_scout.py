@@ -164,6 +164,56 @@ class ScoutTest(unittest.TestCase):
         self.assertEqual(m["idx"], {"intelligence_index": 33})
 
 
+class DeciderPrivacyTests(unittest.TestCase):
+    """Was an den Entscheider geht, ist geschwärzt wie der Chat."""
+
+    def _sent(self, call):
+        sent = []
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b'{"answers": {"schwierigkeit": {"score": 1}}}'
+
+        def urlopen(req, timeout=0):
+            sent.append(req.data.decode("utf-8"))
+            return Resp()
+
+        ms._decision_cache.clear()
+        with mock.patch.dict(os.environ, {"PII_GATE": "on"}), \
+             mock.patch.object(ms, "settings", return_value={"decider": True}), \
+             mock.patch.object(ms, "decider", return_value="typesafe/jev-1.16"), \
+             mock.patch.object(ms.urllib.request, "urlopen", urlopen):
+            call()
+        self.assertEqual(len(sent), 1)
+        return sent[0]
+
+    def test_question_is_masked(self):
+        out = self._sent(lambda: ms.difficulty(
+            "Schreibe Herrn Max Mustermann, max.mustermann@example.org, eine Absage.", "write"))
+        self.assertNotIn("ustermann", out)
+        self.assertIn("[EMAIL_", out)
+        self.assertIn("Absage", out)
+
+    def test_nested_state_is_masked(self):
+        out = self._sent(lambda: ms._post("/decisions", {"model": "x", "state": {
+            "workflow": "Write", "aufgabe": ["Mail an erika@example.org"]}}))
+        self.assertNotIn("erika@", out)
+
+    def test_clip_never_cuts_a_word(self):
+        text = "a " * 1990 + "max.mustermann@example.org Ende"
+        with ms.request(text):
+            self.assertNotIn("max", ms.request_info()[0])
+        self.assertEqual(ms._clip("kurz"), "kurz")
+        self.assertEqual(ms._clip("eins zwei", 4), "eins")
+        self.assertLessEqual(len(ms._clip("wort " * 3000)), 4000)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -265,6 +315,51 @@ class WeightsTests(unittest.TestCase):
             ms.derive_weights()  # unverändert: kein zweiter Aufruf
             post.assert_not_called()
 
+    def _store(self, models, tests=None):
+        return {"settings": dict(ms.DEFAULT_SETTINGS), "budget": {"state": "ok"},
+                "snapshot": {"at": 9, "models": models, "deciders": []},
+                "catalog": {"tests": tests or {"ifbench": {"desc": "x", "domain": "IF"},
+                                               "gdp_pdf": {"desc": "x", "domain": "PDF"}}}}
+
+    @staticmethod
+    def _model(mid, **idx):
+        return {"id": mid, "prompt": 1e-7, "completion": 1e-7, "ctx": 200000, "idx": idx}
+
+    def test_test_without_current_models_does_not_count(self):
+        # ifbench nur bei alten Modellen gemessen (oft genug für die alte Regel), gdp_pdf bei den neuen.
+        old = [self._model(f"old{i}", ifbench=60 + i) for i in range(20)]
+        new = [self._model(f"new{i}", intelligence_index=30 + i, gdp_pdf=40 + i) for i in range(8)]
+        with mock.patch.object(ms, "_load", return_value=self._store(old + new)):
+            self.assertEqual(ms._weight_keys(), ["gdp_pdf", "intelligence_index"])
+
+    def test_cover_share_boundary(self):
+        new = [self._model(f"n{i}", intelligence_index=30, **({"gdp_pdf": 1} if i < 6 else {}),
+                           **({"ifbench": 1} if i < 5 else {})) for i in range(10)]
+        with mock.patch.object(ms, "_load", return_value=self._store(new)):
+            self.assertEqual(ms._weight_keys(), ["gdp_pdf", "intelligence_index"])  # 60 % ja, 50 % nein
+
+    def test_undescribed_single_test_does_not_count(self):
+        new = [self._model(f"n{i}", intelligence_index=30, legal_index=20, aa_personalitybench_slop_index=50)
+               for i in range(8)]
+        with mock.patch.object(ms, "_load", return_value=self._store(new)):
+            self.assertEqual(ms._weight_keys(), ["intelligence_index", "legal_index"])
+
+    def test_few_current_models_fall_back_to_all(self):
+        old = [self._model(f"old{i}", ifbench=60 + i) for i in range(6)]
+        new = [self._model("new", intelligence_index=30)]
+        with mock.patch.object(ms, "_load", return_value=self._store(old + new)):
+            self.assertEqual(ms._weight_keys(), ["ifbench"])
+
+    def test_single_important_test_is_filled_up(self):
+        models = [self._model(f"m{i}", intelligence_index=30 + i, ifbench=40, gdp_pdf=20) for i in range(6)]
+        wfs = {"write": {"label": "Write", "base": "write", "description": "Text umformulieren."}}
+        answers = {"answers": {"ifbench": {"score": 2.8}, "intelligence_index": {"score": 1.2}, "gdp_pdf": {"score": 1.1}}}
+        with mock.patch.object(ms, "_load", return_value=self._store(models)), mock.patch.object(ms, "_save"), \
+             mock.patch.object(ms, "decider", return_value="typesafe/jev-1.16"), \
+             mock.patch.object(ms, "_post", return_value=answers), \
+             mock.patch("core.workflow_scope.load", return_value=wfs):
+            self.assertEqual(set(ms.derive_weights()["write"]), {"ifbench", "intelligence_index"})
+
     def test_weights_and_catalog_survive_reload(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "s.json")
@@ -274,4 +369,3 @@ class WeightsTests(unittest.TestCase):
                 data = ms._load()
                 self.assertEqual(data["weights"]["write"]["q"], {"ifbench": 1.0})
                 self.assertIn("catalog", data)
-

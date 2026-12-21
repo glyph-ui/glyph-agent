@@ -20,7 +20,8 @@ Ablauf im Automatik-Modus — nur wenn eine Anfrage kommt, nie im Hintergrund:
   3. Je Workflow-Art (Search, Write, Vault, Swarm) zählen die passenden
      Indizes; gewählt wird das Knie der Pareto-Kante, nie das teuerste und
      nie über dem Kostenrahmen. Das Entscheidungsmodell stuft die
-     Schwierigkeit ein (nur bei bezahlter Wahl).
+     Schwierigkeit ein (nur bei bezahlter Wahl) und sieht die Frage nur
+     geschwärzt, wie der Chat.
   4. Antwortet ein Modell nicht, kommt sofort das nächste der Liste. Ist ein
      Modell verschwunden (z. B. die :free-Variante nach Umstellung auf
      bezahlt), fliegt es raus und die Liste wird neu geholt. HTTP 402:
@@ -145,7 +146,10 @@ WEIGHT_LEVELS = [
 ]
 WEIGHT_KEEP = 1.5            # ab „wichtig“ (Mitte zwischen am Rand und wichtig)
 WEIGHT_MAX_TESTS = 6
-WEIGHT_MIN_COVER = 5         # Test muss bei so vielen bezahlbaren Modellen gemessen sein
+WEIGHT_MIN_COVER = 5         # Test muss bei mindestens so vielen Modellen gemessen sein …
+WEIGHT_COVER_SHARE = 0.6     # … und bei diesem Anteil der aktuell vermessenen (s. _weight_keys)
+WEIGHT_MIN_TESTS = 2         # ein Test allein entscheidet nicht: mit dem nächstbesten auffüllen …
+WEIGHT_FILL = 1.0            # … wenn er wenigstens „am Rand wichtig“ ist
 WEIGHT_BATCH = 12            # Fragen je Aufruf
 WEIGHT_TIMEOUT = 30
 _CAT_RE = re.compile(r'([a-z0-9_]+):\{description:"([^"]*)",fullDescription:"([^"]*)"[^}]*?domain:"([^"]*)"')
@@ -425,7 +429,33 @@ def fetch_catalog(model_id, known_url=""):
     return "", {}
 
 
+def _masked(value):
+    """Alle Texte in dict/list schwärzen wie im Chat (pii_gate)."""
+    from . import pii_gate
+
+    if isinstance(value, dict):
+        return {k: _masked(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_masked(v) for v in value]
+    return pii_gate.mask(value)
+
+
+def _clip(text, limit=4000):
+    """Kürzen an einer Wortgrenze: eine halbe E-Mail-Adresse erkennt die Schwärzung nicht."""
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    return cut if text[limit].isspace() else (cut.rsplit(None, 1)[0] if len(cut.split(None, 1)) > 1 else "")
+
+
 def _post(path, body, timeout=10):
+    """Anfrage an den Entscheider. `state` (Frage, Aufgabe) geht nur geschwärzt raus —
+    hier am Ausgang, damit kein Aufrufer daran vorbeikommt."""
+    from . import pii_gate
+
+    if "state" in body and pii_gate.enabled("agent"):
+        body = {**body, "state": _masked(body["state"])}
     req = urllib.request.Request(
         f"{_api()}{path}",
         data=json.dumps(body).encode("utf-8"),
@@ -897,24 +927,38 @@ def weights_for(base):
 
 
 def _weight_keys():
-    """Tests, die genug bezahlbare Modelle haben und im Katalog beschrieben sind."""
+    """Tests, die für die aktuelle Modellgeneration gemessen und beschrieben sind.
+
+    Maßstab sind die bezahlbaren Modelle mit Intelligenz-Index: den bekommen neue
+    Modelle immer. Ein Test, den nur ältere Modelle haben, fällt weg — sonst zählte
+    bei neuen Modellen still ein Ersatzwert an seiner Stelle. Kommt ein Test dazu
+    oder läuft einer aus, ändert sich die Liste beim nächsten Abgleich von selbst.
+    """
     data = _load()
     snap = data.get("snapshot") or {}
     cap = CAPS.get(data["settings"].get("cap"), CAPS["sparsam"]) / 1e6
     tests = (data.get("catalog") or {}).get("tests") or {}
+    pool = [
+        m.get("idx") or {}
+        for m in snap.get("models") or []
+        if not _is_free(m) and m["prompt"] <= cap and m["completion"] <= cap
+    ]
+    current = [idx for idx in pool if "intelligence_index" in idx]
+    if len(current) >= WEIGHT_MIN_COVER:
+        pool = current
+        need = max(WEIGHT_MIN_COVER, math.ceil(len(pool) * WEIGHT_COVER_SHARE))
+    else:  # zu wenige aktuelle Messungen: alle bezahlbaren Modelle
+        need = WEIGHT_MIN_COVER
     cover = {}
-    for m in snap.get("models") or []:
-        if _is_free(m) or m["prompt"] > cap or m["completion"] > cap:
-            continue
-        for k in m.get("idx") or {}:
+    for idx in pool:
+        for k in idx:
             cover[k] = cover.get(k, 0) + 1
-    keys = []
-    for k, n in sorted(cover.items()):
-        if n < WEIGHT_MIN_COVER:
-            continue
-        if k in tests or k.endswith("_index"):
-            keys.append(k)
-    return keys
+    # Einzeltests (aa_…) nur mit Beschreibung: sonst rät der Entscheider am Namen,
+    # und ob hoch gut ist, steht nirgends (z. B. „slop index“). Sammelwerte dürfen.
+    def known(k):
+        return k in tests or (k.endswith("_index") and not k.startswith("aa_"))
+
+    return [k for k, n in sorted(cover.items()) if n >= need and known(k)]
 
 
 def _test_text(k, tests):
@@ -925,7 +969,7 @@ def _test_text(k, tests):
 
 
 def _weights_hash(entry, keys):
-    raw = "|".join(["v2", str(entry.get("base") or ""), str(entry.get("description") or "").strip(), ",".join(keys)])
+    raw = "|".join(["v3", str(entry.get("base") or ""), str(entry.get("description") or "").strip(), ",".join(keys)])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -998,7 +1042,7 @@ def derive_weights(force=False):
         keep, domains = [], set()
         for k, v in top:
             dom = (tests.get(k) or {}).get("domain") or k
-            if v < WEIGHT_KEEP or dom in domains:
+            if dom in domains or v < (WEIGHT_KEEP if len(keep) >= WEIGHT_MIN_TESTS else WEIGHT_FILL):
                 continue
             domains.add(dom)
             keep.append((k, v))
@@ -1120,7 +1164,7 @@ def difficulty(text, base, attachments=0):
         return hit[0], hit[1]
     body = {
         "model": did,
-        "state": {"workflow": base or "search", "anhaenge": int(attachments or 0), "aufgabe": text[:4000]},
+        "state": {"workflow": base or "search", "anhaenge": int(attachments or 0), "aufgabe": _clip(text)},
         "questions": {
             "schwierigkeit": {
                 "type": "score",
@@ -1154,7 +1198,7 @@ class request:
     und die Zahl der Bilder — nur das sieht der Entscheider."""
 
     def __init__(self, text="", images=0):
-        self._val = (str(text or "")[:4000], int(images or 0), {})
+        self._val = (_clip(text), int(images or 0), {})
         self._token = None
 
     def __enter__(self):
