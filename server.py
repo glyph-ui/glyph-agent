@@ -36,6 +36,7 @@ die Tool-Orchestrierung nutzen kann, ohne die Agentenlogik selbst zu tragen.
   GET    /scout               Modell-Scout: Modus, Kostenrahmen, aktuelle Wahl, Ereignisse
   PATCH  /scout               mode (auto|manual) | cap | monthly | decider
   POST   /scout/refresh       Modelle, Preise und Verbrauch sofort neu abgleichen
+  POST   /scout/factors       description → Fähigkeiten mit Faktor (nichts wird gespeichert)
   POST   /websources          eigene Web-Quelle {label, domains, engine}
   PATCH  /websources/<id>     label|domains|engine
   DELETE /websources/<id>     Web-Quelle löschen (aus allen Workflows)
@@ -273,6 +274,13 @@ def _scout_route(handler, method: str, path: str) -> bool:
             handler._send(200, {"ok": True, **st})
         elif method == "POST" and sub == "refresh":
             handler._send(200, {"ok": True, **model_scout.refresh(force=True)})
+        elif method == "POST" and sub == "factors":
+            payload, err = _read_json_body(handler)
+            if err:
+                handler._send(400, {"ok": False, "error": err})
+                return True
+            desc = str((payload or {}).get("description") or "")[:1000]
+            handler._send(200, {"ok": True, "factors": model_scout.preview(desc)})
         else:
             handler._send(404, {"ok": False, "error": "Not found"})
     except ValueError as e:

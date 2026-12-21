@@ -54,6 +54,15 @@ class ScoutTest(unittest.TestCase):
                 self.assertNotEqual(ranked[0]["id"], "a/top")
                 self.assertFalse(ranked[0]["id"].endswith(":free"))
 
+    def test_cap_is_the_mixed_price_of_the_workflow(self):
+        data = ms._load()  # Rahmen „sparsam“: 0,50 $
+        data["snapshot"]["models"] = [_m("a/dear-output", 0.03, 0.60, 40), _m("a/dear", 1.0, 3.0, 50)]
+        data["usage"] = {"vault": {"n": 9, "in": 9000, "out": 1000}, "write": {"n": 9, "in": 100, "out": 900}}
+        self.assertAlmostEqual(ms.mix_price(data["snapshot"]["models"][0], "vault") * 1e6, 0.087)
+        # Teure Ausgabe zählt nur so stark, wie der Workflow Ausgabe erzeugt.
+        self.assertEqual([m["id"] for m in ms.candidates("vault")], ["a/dear-output"])
+        self.assertEqual(ms.candidates("write"), [])
+
     def test_knee_starts_cheap_and_hard_tasks_go_higher(self):
         ms._load()["settings"]["cap"] = "normal"
         easy = ms._rank("vault", 0, free=False, vision=False)[0]
@@ -231,9 +240,9 @@ class SubstituteIndexTests(unittest.TestCase):
     def test_agentic_falls_back_to_coding_agent_before_intelligence(self):
         """Fehlt agentic_index, zählt coding_agent_index (gleiche Arbeit), nicht nur Intelligenz."""
         snap = {"at": 1, "models": [
-            {"id": "a", "idx": {"intelligence_index": 30, "coding_agent_index": 50}},
-            {"id": "b", "idx": {"intelligence_index": 30, "coding_agent_index": 20}},
-            {"id": "c", "idx": {"intelligence_index": 30}},
+            {"id": "a", "prompt": 1e-7, "completion": 1e-7, "idx": {"intelligence_index": 30, "coding_agent_index": 50}},
+            {"id": "b", "prompt": 1e-7, "completion": 1e-7, "idx": {"intelligence_index": 30, "coding_agent_index": 20}},
+            {"id": "c", "prompt": 1e-7, "completion": 1e-7, "idx": {"intelligence_index": 30}},
         ]}
         with mock.patch.object(ms, "_load", return_value={"snapshot": snap}):
             ms._pct_cache["at"] = None
@@ -245,8 +254,8 @@ class SubstituteIndexTests(unittest.TestCase):
 
     def test_automation_falls_back_to_coding_agent(self):
         snap = {"at": 2, "models": [
-            {"id": "a", "idx": {"intelligence_index": 30, "automation": 70, "non_hallucination": 80}},
-            {"id": "b", "idx": {"intelligence_index": 30, "coding_agent_index": 40, "non_hallucination": 80}},
+            {"id": "a", "prompt": 1e-7, "completion": 1e-7, "idx": {"intelligence_index": 30, "automation": 70, "non_hallucination": 80}},
+            {"id": "b", "prompt": 1e-7, "completion": 1e-7, "idx": {"intelligence_index": 30, "coding_agent_index": 40, "non_hallucination": 80}},
         ]}
         with mock.patch.object(ms, "_load", return_value={"snapshot": snap}):
             ms._pct_cache["at"] = None
@@ -283,9 +292,9 @@ class EvalsTests(unittest.TestCase):
     def test_single_strong_value_does_not_win(self):
         """Nur Nicht-Halluzination, keine Fähigkeit: darf ein vollständiges Modell nicht schlagen."""
         snap = {"at": 3, "models": [
-            {"id": "tiny", "idx": {"non_hallucination": 92}},
-            {"id": "full", "idx": {"intelligence_index": 33, "non_hallucination": 82, "automation": 75}},
-            {"id": "z", "idx": {"intelligence_index": 20, "non_hallucination": 60, "automation": 30}},
+            {"id": "tiny", "prompt": 1e-7, "completion": 1e-7, "idx": {"non_hallucination": 92}},
+            {"id": "full", "prompt": 1e-7, "completion": 1e-7, "idx": {"intelligence_index": 33, "non_hallucination": 82, "automation": 75}},
+            {"id": "z", "prompt": 1e-7, "completion": 1e-7, "idx": {"intelligence_index": 20, "non_hallucination": 60, "automation": 30}},
         ]}
         with mock.patch.object(ms, "_load", return_value={"snapshot": snap}):
             ms._pct_cache["at"] = None
@@ -293,88 +302,125 @@ class EvalsTests(unittest.TestCase):
                 self.assertGreater(ms.quality(snap["models"][1], base), ms.quality(snap["models"][0], base))
 
 
-class WeightsTests(unittest.TestCase):
-    def test_parse_catalog(self):
-        js = ('x,automationbench_aa:{description:"SaaS workflow automation",fullDescription:"long",'
-              'officialLink:s,evaluator:e.t,domain:"Agentic Tool Use"},'
-              'cwe_bench_aa_refusal_rate:{description:"declined",fullDescription:"l",domain:"Vuln"}')
-        cat = ms.parse_catalog(js)
-        self.assertEqual(cat["automation"]["domain"], "Agentic Tool Use")
-        self.assertNotIn("cwe_bench_aa_refusal_rate", cat)
+class SkillsTests(unittest.TestCase):
+    """Fünf Fähigkeiten, Faktor aus der Aufgabe, Test je Fähigkeit mit Ersatz."""
 
-    def test_derive_weights_from_task_scores(self):
-        models = [{"id": f"m{i}", "prompt": 1e-7, "completion": 1e-7, "ctx": 200000,
-                   "idx": {"intelligence_index": 30 + i, "automation": 50 + i, "ifbench": 40}} for i in range(6)]
-        store = {"settings": dict(ms.DEFAULT_SETTINGS), "budget": {"state": "ok"},
-                 "snapshot": {"at": 9, "models": models, "deciders": []},
-                 "catalog": {"tests": {"automation": {"desc": "SaaS automation", "domain": "Agentic Tool Use"},
-                                       "ifbench": {"desc": "Instruction following", "domain": "Instruction Following"}}}}
-        wfs = {"write": {"label": "Write", "base": "write", "description": "Text umformulieren."}}
-        answers = {"answers": {"automation": {"score": 0.2}, "ifbench": {"score": 2.8},
-                               "intelligence_index": {"score": 2.0}}}
-        with mock.patch.object(ms, "_load", return_value=store), \
-             mock.patch.object(ms, "_save"), \
-             mock.patch.object(ms, "decider", return_value="typesafe/jev-1.16"), \
-             mock.patch.object(ms, "_post", return_value=answers) as post, \
-             mock.patch("core.workflow_scope.load", return_value=wfs):
-            done = ms.derive_weights()
-            self.assertEqual(set(done["write"]), {"ifbench", "intelligence_index"})
-            self.assertGreater(done["write"]["ifbench"], done["write"]["intelligence_index"])
-            post.reset_mock()
-            ms.derive_weights()  # unverändert: kein zweiter Aufruf
-            post.assert_not_called()
+    ALL = {"intelligence_index": 30, "non_hallucination": 60, "aa_omniscience_accuracy": 20,
+           "automation": 40, "gdp_pdf": 30}
 
-    def _store(self, models, tests=None):
-        return {"settings": dict(ms.DEFAULT_SETTINGS), "budget": {"state": "ok"},
-                "snapshot": {"at": 9, "models": models, "deciders": []},
-                "catalog": {"tests": tests or {"ifbench": {"desc": "x", "domain": "IF"},
-                                               "gdp_pdf": {"desc": "x", "domain": "PDF"}}}}
+    def setUp(self):
+        ms._task_cache.clear()
+        self.addCleanup(ms._task_cache.clear)
 
     @staticmethod
     def _model(mid, **idx):
         return {"id": mid, "prompt": 1e-7, "completion": 1e-7, "ctx": 200000, "idx": idx}
 
-    def test_test_without_current_models_does_not_count(self):
-        # ifbench nur bei alten Modellen gemessen (oft genug für die alte Regel), gdp_pdf bei den neuen.
-        old = [self._model(f"old{i}", ifbench=60 + i) for i in range(20)]
-        new = [self._model(f"new{i}", intelligence_index=30 + i, gdp_pdf=40 + i) for i in range(8)]
+    def _store(self, models, **more):
+        return {"settings": dict(ms.DEFAULT_SETTINGS), "budget": {"state": "ok"},
+                "snapshot": {"at": 9, "models": models, "deciders": []}, **more}
+
+    def _ctx(self, store, scores, wfs):
+        answers = {"answers": {k: {"score": v} for k, v in scores.items()}}
+        for p in (mock.patch.object(ms, "_load", return_value=store), mock.patch.object(ms, "_save"),
+                  mock.patch.object(ms, "decider", return_value="typesafe/jev-1.16"),
+                  mock.patch("core.workflow_scope.load", return_value=wfs)):
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(ms, "_post", return_value=answers)
+        self.addCleanup(p.stop)
+        return p.start()
+
+    WRITE = {"write": {"label": "Write", "base": "write", "description": "Rechtschreibung prüfen."}}
+    SCORES = {"thinking": 1.4, "honest": 2.8, "knowledge": 0.1, "steps": 0.2, "documents": 0.1}
+
+    def test_no_test_belongs_to_two_skills(self):
+        tests = [t for sk in ms.SKILLS.values() for t in sk["tests"]]
+        self.assertEqual(len(tests), len(set(tests)))
+        for prof in ms.PROFILES.values():
+            self.assertLessEqual(set(prof["f"]), set(ms.SKILLS))
+
+    def test_factors_come_from_the_task(self):
+        store = self._store([self._model(f"m{i}", **self.ALL) for i in range(6)])
+        wfs = dict(self.WRITE)
+        post = self._ctx(store, self.SCORES, wfs)
+        self.assertEqual(ms.derive_weights()["write"]["honest"], 1.4)
+        w = ms.weights_for("write")
+        self.assertEqual(set(w), {"non_hallucination", "intelligence_index"})
+        self.assertAlmostEqual(w["non_hallucination"], 1.4 / 2.1)
+        self.assertAlmostEqual(sum(w.values()), 1.0)
+        self.assertFalse(ms.weights_stale("write"))
+        ms.derive_weights()  # unverändert: kein zweiter Aufruf
+        self.assertEqual(post.call_count, 1)
+        wfs["write"] = {**wfs["write"], "description": "Etwas anderes."}
+        self.assertTrue(ms.weights_stale("write"))
+
+    def test_thinking_always_counts_a_little(self):
+        store = self._store([self._model(f"m{i}", **self.ALL) for i in range(6)])
+        self._ctx(store, {**self.SCORES, "thinking": 0.0}, dict(self.WRITE))
+        ms.derive_weights()
+        self.assertIn("intelligence_index", ms.weights_for("write"))
+
+    def test_incomplete_answer_keeps_old_factors(self):
+        store = self._store([self._model(f"m{i}", **self.ALL) for i in range(6)],
+                            weights={"write": {"hash": "alt", "f": {"honest": 1.0}}})
+        self._ctx(store, {"thinking": 2.0}, dict(self.WRITE))
+        self.assertEqual(ms.derive_weights(), {})
+        self.assertEqual(store["weights"]["write"]["f"], {"honest": 1.0})
+
+    def test_preview_shows_what_counts_and_saves_nothing(self):
+        store = self._store([self._model(f"m{i}", **self.ALL) for i in range(6)])
+        post = self._ctx(store, self.SCORES, {})
+        rows = ms.preview("Rechtschreibung prüfen.")
+        ms.preview("Rechtschreibung prüfen.")  # gleicher Text: nicht noch einmal fragen
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual([r["label"] for r in rows if r["counts"]], ["Nichts erfinden", "Denken"])
+        self.assertNotIn("weights", store)
+        self.assertEqual(ms.preview("  "), [])
+
+    def test_edited_task_counts_from_the_first_request(self):
+        store = self._store([self._model(f"m{i}", **self.ALL) for i in range(6)],
+                            weights={"write": {"hash": "alt", "f": {"documents": 1.5}}})
+        self._ctx(store, self.SCORES, dict(self.WRITE))
+        self.assertIn("gdp_pdf", ms.weights_for("write"))
+        ms.preview("Rechtschreibung prüfen.")  # so liest es das Formular beim Tippen
+        self.assertNotIn("gdp_pdf", ms.weights_for("write"))
+
+    def test_next_test_takes_over_when_one_runs_out(self):
+        # gdp_pdf nur noch bei alten Modellen, der Ersatz aa_lcr bei den aktuellen.
+        old = [self._model(f"old{i}", gdp_pdf=60 + i) for i in range(20)]
+        new = [self._model(f"n{i}", intelligence_index=30, **({"aa_lcr": 1} if i < 6 else {}),
+                           **({"gdp_pdf": 1} if i < 5 else {})) for i in range(10)]
         with mock.patch.object(ms, "_load", return_value=self._store(old + new)):
-            self.assertEqual(ms._weight_keys(), ["gdp_pdf", "intelligence_index"])
-
-    def test_cover_share_boundary(self):
-        new = [self._model(f"n{i}", intelligence_index=30, **({"gdp_pdf": 1} if i < 6 else {}),
-                           **({"ifbench": 1} if i < 5 else {})) for i in range(10)]
-        with mock.patch.object(ms, "_load", return_value=self._store(new)):
-            self.assertEqual(ms._weight_keys(), ["gdp_pdf", "intelligence_index"])  # 60 % ja, 50 % nein
-
-    def test_undescribed_single_test_does_not_count(self):
-        new = [self._model(f"n{i}", intelligence_index=30, legal_index=20, aa_personalitybench_slop_index=50)
-               for i in range(8)]
-        with mock.patch.object(ms, "_load", return_value=self._store(new)):
-            self.assertEqual(ms._weight_keys(), ["intelligence_index", "legal_index"])
+            tests = ms._skill_tests()
+        self.assertEqual(tests["documents"], "aa_lcr")  # 60 % ja, 50 % nein
+        self.assertEqual(set(tests), {"thinking", "documents"})  # ohne Messung zählt eine Fähigkeit nicht
 
     def test_few_current_models_fall_back_to_all(self):
-        old = [self._model(f"old{i}", ifbench=60 + i) for i in range(6)]
+        old = [self._model(f"old{i}", gdp_pdf=60 + i) for i in range(6)]
         new = [self._model("new", intelligence_index=30)]
         with mock.patch.object(ms, "_load", return_value=self._store(old + new)):
-            self.assertEqual(ms._weight_keys(), ["ifbench"])
+            self.assertEqual(ms._skill_tests(), {"documents": "gdp_pdf"})
 
-    def test_single_important_test_is_filled_up(self):
-        models = [self._model(f"m{i}", intelligence_index=30 + i, ifbench=40, gdp_pdf=20) for i in range(6)]
-        wfs = {"write": {"label": "Write", "base": "write", "description": "Text umformulieren."}}
-        answers = {"answers": {"ifbench": {"score": 2.8}, "intelligence_index": {"score": 1.2}, "gdp_pdf": {"score": 1.1}}}
-        with mock.patch.object(ms, "_load", return_value=self._store(models)), mock.patch.object(ms, "_save"), \
-             mock.patch.object(ms, "decider", return_value="typesafe/jev-1.16"), \
-             mock.patch.object(ms, "_post", return_value=answers), \
-             mock.patch("core.workflow_scope.load", return_value=wfs):
-            self.assertEqual(set(ms.derive_weights()["write"]), {"ifbench", "intelligence_index"})
-
-    def test_weights_and_catalog_survive_reload(self):
+    def test_old_store_without_factors_uses_start_values(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "s.json")
             with open(path, "w", encoding="utf-8") as fh:
-                fh.write('{"weights": {"write": {"q": {"ifbench": 1.0}}}, "catalog": {"tests": {}}}')
+                fh.write('{"weights": {"write": {"hash": "x", "q": {"ifbench": 1.0}}}, "catalog": {"tests": {}}}')
             with mock.patch.object(ms, "STORE", path), mock.patch.object(ms, "_state", None):
-                data = ms._load()
-                self.assertEqual(data["weights"]["write"]["q"], {"ifbench": 1.0})
-                self.assertIn("catalog", data)
+                self.assertNotIn("catalog", ms._load())
+                self.assertEqual(ms._factors("write"), ms.PROFILES["write"]["f"])
+
+    def test_missing_benchmarks_keep_last_values(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = {"id": "x/m", "pricing": {"prompt": "0.0000001", "completion": "0.0000002"}, "context_length": 200000,
+                   "benchmarks": {"artificial_analysis": {"intelligence_index": 33}}}
+            with mock.patch.object(ms, "STORE", os.path.join(d, "s.json")), mock.patch.object(ms, "_state", None), \
+                 mock.patch.object(ms, "_get", side_effect=lambda p, **k: {"data": [raw] if "text" in p else []}), \
+                 mock.patch.object(ms, "read_balance"), \
+                 mock.patch.object(ms, "fetch_evals", side_effect=[{"x/m": {"non_hallucination": 80}}, OSError("weg")]):
+                ms.refresh(force=True)
+                ms.refresh(force=True)
+                self.assertEqual(ms._load()["snapshot"]["models"][0]["idx"]["non_hallucination"], 80)
+
+

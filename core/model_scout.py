@@ -20,8 +20,8 @@ Ablauf im Automatik-Modus — nur wenn eine Anfrage kommt, nie im Hintergrund:
      Benchmarks von Artificial Analysis, Entscheidungsmodelle) holt er bei
      der ersten Anfrage und danach nur, wenn bei einer Anfrage die Liste
      älter als eine Stunde ist — dann ohne die Anfrage warten zu lassen.
-  3. Je Workflow-Art (Search, Write, Vault, Swarm) zählen die passenden
-     Indizes; gewählt wird das Knie der Pareto-Kante, nie das teuerste und
+  3. Aus der Aufgabe des Workflows liest das Entscheidungsmodell, wie wichtig
+     fünf Fähigkeiten sind (SKILLS); jede steht für einen Test. Gewählt wird das Knie der Pareto-Kante, nie das teuerste und
      nie über dem Kostenrahmen. Das Entscheidungsmodell stuft die
      Schwierigkeit nur ein, wenn das eingeschaltet ist (und nur bei bezahlter
      Wahl); es sieht die Frage geschwärzt, wie der Chat.
@@ -40,7 +40,6 @@ import hashlib
 import json
 import math
 import os
-import re
 import threading
 import time
 import urllib.error
@@ -72,7 +71,8 @@ GONE_MARKERS = ("http 404", "http 410", "no endpoints", "not a valid model", "mo
                 "is not available", "does not exist")
 DECIDER_TIMEOUT = 2.5
 
-# Kostenrahmen: höchster Preis je 1 Mio. Token (Eingabe und Ausgabe), USD.
+# Kostenrahmen: höchster Mischpreis je 1 Mio. Token in USD (Ein- und Ausgabe im
+# Verhältnis des Workflows, s. mix_price), nicht jeder Listenpreis für sich.
 CAPS = {"sparsam": 0.5, "normal": 2.0, "grosszuegig": 10.0}
 CAP_LABELS = {"sparsam": "Sparsam", "normal": "Normal", "grosszuegig": "Großzügig"}
 # Reserve: unter `low` $ Guthaben nur kostenlose Modelle, ab `high` $ wieder bezahlte.
@@ -88,23 +88,21 @@ DIFFICULTY_LABEL = {0: "leicht", 1: "normal", 2: "anspruchsvoll", 3: "sehr schwe
 
 # Workflow-Arten: Startschätzung Token je Anfrage (Eingabe, Ausgabe, alle
 # Modellaufrufe der Anfrage zusammen), Mindestkontext, Antwortzeit-Grenze und
-# Gewichtung der Benchmark-Indizes. Sobald echte Anfragen gelaufen sind, zählen
+# Startfaktoren der Fähigkeiten (SKILLS), bis die Aufgabe gelesen ist. Sobald echte Anfragen gelaufen sind, zählen
 # die gemessenen Token (usage von OpenRouter), nicht mehr diese Schätzung.
 # Swarm: Plan-Aufruf (kurz) + Synthese über höchstens 12 Quellen-Ausschnitte.
 PROFILES = {
-    # non_hallucination: sagt „weiß ich nicht“ statt zu erfinden (AA-Omniscience);
-    # automation: führt mehrstufige Arbeitsabläufe aus (AutomationBench-AA).
     "search": {"tokens": (8000, 1200), "ctx": 64000, "max_s": 45,
-               "q": {"intelligence_index": 0.4, "automation": 0.3, "non_hallucination": 0.3},
+               "f": {"honest": 1.5, "steps": 1.5, "thinking": 1.3, "knowledge": 0.8, "documents": 0.7},
                "why": "genaue Ausführung"},
     "write": {"tokens": (3000, 1500), "ctx": 32000, "max_s": 60,
-              "q": {"multilingual_index": 0.4, "non_hallucination": 0.4, "intelligence_index": 0.2},
+              "f": {"honest": 1.4, "thinking": 0.7},
               "why": "gutes Deutsch, nichts erfunden"},
     "vault": {"tokens": (6000, 1000), "ctx": 128000, "max_s": 45,
-              "q": {"intelligence_index": 0.5, "non_hallucination": 0.5},
+              "f": {"honest": 1.5, "steps": 1.5, "documents": 1.5, "thinking": 0.5},
               "why": "genaue Fundstellen"},
     "swarm": {"tokens": (4500, 1700), "ctx": 32000, "max_s": 120,
-              "q": {"automation": 0.5, "intelligence_index": 0.3, "non_hallucination": 0.2},
+              "f": {"honest": 1.5, "steps": 1.5, "thinking": 1.5, "documents": 1.3, "knowledge": 0.9},
               "why": "mehrstufiges Arbeiten"},
 }
 BASES = tuple(PROFILES)
@@ -113,19 +111,45 @@ BASES = tuple(PROFILES)
 INDEX_KEYS = ("intelligence_index", "agentic_index", "coding_agent_index",
               "decision_index", "multilingual_index")
 
-# Fehlt ein Index, zählt zuerst ein Benchmark, der dieselbe Arbeit misst:
-# mehrstufiges Arbeiten mit Werkzeugen ≈ Coding-Agent (Werkzeugaufrufe über
-# mehrere Schritte), danach Entscheiden. Erst wenn keiner da ist, die Intelligenz.
-SUBSTITUTES = {
-    "automation": ("agentic_index", "coding_agent_index", "decision_index"),
-    "agentic_index": ("coding_agent_index", "decision_index"),
+# ── Fähigkeiten ───────────────────────────────────────────────────────────
+# Fünf verständliche Fähigkeiten statt vieler Testnamen. Der Entscheider liest die
+# Aufgabe eines Workflows und gibt jeder einen Faktor (1,0 wichtig, 1,5 entscheidend).
+# Tests: der erste, der bei den aktuellen Modellen gemessen ist, zählt; läuft er aus,
+# rückt der nächste nach. Fehlt er nur einem Modell, zählt dort ebenso der nächste.
+SKILLS = {
+    "thinking": {"label": "Denken",
+                 "text": "Zusammenhänge verstehen, schlussfolgern, verständlich erklären",
+                 "tests": ("intelligence_index",)},
+    "honest": {"label": "Nichts erfinden",
+               "text": "bei Unsicherheit nichts dazuerfinden, sondern Lücken offen benennen",
+               "tests": ("non_hallucination", "aa_omniscience_index")},
+    "knowledge": {"label": "Wissen",
+                  "text": "Fachfragen aus eigenem Wissen richtig beantworten, falsche Angaben erkennen",
+                  "tests": ("aa_omniscience_accuracy", "hle_diamond", "hle")},
+    "steps": {"label": "Mehrstufig arbeiten",
+              "text": "mehrere Schritte planen und mit Werkzeugen zuverlässig ausführen",
+              "tests": ("automation", "aa_briefcase_elo", "agentic_index", "coding_agent_index", "decision_index")},
+    "documents": {"label": "Lange Dokumente",
+                  "text": "lange Unterlagen und PDFs genau auswerten, richtige Stelle finden",
+                  "tests": ("gdp_pdf", "aa_lcr")},
 }
+FACTOR_LEVELS = [
+    "unwichtig für diese Aufgabe",
+    "am Rand wichtig",
+    "wichtig",
+    "entscheidend",
+]
+FACTOR_MIN = 0.5         # darunter zählt eine Fähigkeit nicht
+THINKING_MIN = 0.5       # etwas Denken braucht jede Aufgabe — sonst gewinnt ein winziges, nur vorsichtiges Modell
+FACTOR_TIMEOUT = 10
+COVER_MIN = 5            # Test muss bei mindestens so vielen Modellen gemessen sein …
+COVER_SHARE = 0.6        # … und bei diesem Anteil der aktuell vermessenen (s. _skill_tests)
 
 # Einzel-Benchmarks von Artificial Analysis, wie OpenRouter sie auf den
 # Modellseiten zeigt (öffentlich, ohne Schlüssel, kostet kein Guthaben).
 # Fehlt die Datei, wählt der Scout weiter nur mit den Indizes aus /models.
 AA_EVALS_URL = "https://openrouter.ai/api/frontend/v1/public/benchmarks/artificial-analysis/all"
-EVAL_KEYS = {  # Kurznamen der Startgewichte (PROFILES); alle anderen Tests unter eigenem Namen
+EVAL_KEYS = {  # Kurznamen (SKILLS); alle anderen Tests unter eigenem Namen
     "aa_omniscience_non_hallucination_rate": "non_hallucination",
     "automationbench_aa": "automation",
 }
@@ -133,34 +157,9 @@ EVAL_KEYS = {  # Kurznamen der Startgewichte (PROFILES); alle anderen Tests unte
 SKIP_KEYS = ("openness_index",)
 SKIP_SUFFIXES = ("_refusal_rate",)
 
-# ── Gewichte aus der Aufgabenbeschreibung ─────────────────────────────────
-# Was jeder Test misst, steht im Testkatalog von OpenRouter (Kurzbeschreibung,
-# Fachgebiet). Der Entscheider (jev) liest die Aufgabe eines Workflows und sagt
-# je Test, wie wichtig er dafür ist. Nur bei geänderter Beschreibung oder neuen
-# Tests — das Ergebnis wird gespeichert und gilt für jede Anfrage.
-OR_SITE = "https://openrouter.ai"
-CATALOG_S = 86400            # Katalog höchstens einmal am Tag suchen
-CATALOG_MAX_FETCH = 160      # Dateien der Webseite, die höchstens gelesen werden
-WEIGHT_LEVELS = [
-    "unwichtig für diese Aufgabe",
-    "am Rand wichtig",
-    "wichtig",
-    "entscheidend",
-]
-WEIGHT_KEEP = 1.5            # ab „wichtig“ (Mitte zwischen am Rand und wichtig)
-WEIGHT_MAX_TESTS = 6
-WEIGHT_MIN_COVER = 5         # Test muss bei mindestens so vielen Modellen gemessen sein …
-WEIGHT_COVER_SHARE = 0.6     # … und bei diesem Anteil der aktuell vermessenen (s. _weight_keys)
-WEIGHT_MIN_TESTS = 2         # ein Test allein entscheidet nicht: mit dem nächstbesten auffüllen …
-WEIGHT_FILL = 1.0            # … wenn er wenigstens „am Rand wichtig“ ist
-WEIGHT_BATCH = 12            # Fragen je Aufruf
-WEIGHT_TIMEOUT = 30
-_CAT_RE = re.compile(r'([a-z0-9_]+):\{description:"([^"]*)",fullDescription:"([^"]*)"[^}]*?domain:"([^"]*)"')
-_CHUNK_RE = re.compile(r'(?:/_next/)?static/[A-Za-z0-9_./-]*?chunks/[A-Za-z0-9_.-]+\.js')
-
 
 def _nk(key):
-    """Einheitlicher Testname: ohne Präfix „artificial_analysis_“, Kurznamen wie in PROFILES."""
+    """Einheitlicher Testname: ohne Präfix „artificial_analysis_“, Kurznamen wie in SKILLS."""
     k = str(key or "").strip()
     if k.startswith("artificial_analysis_"):
         k = k[len("artificial_analysis_"):]
@@ -171,17 +170,6 @@ def _skip_key(key):
     return key in SKIP_KEYS or key.endswith(SKIP_SUFFIXES)
 
 
-def test_label(key):
-    """Lesbarer Kurzname eines Tests für die Begründung."""
-    back = {v: k for k, v in EVAL_KEYS.items()}
-    k = back.get(key, key)
-    for pre in ("aa_",):
-        if k.startswith(pre):
-            k = k[len(pre):]
-    for suf in ("_aa",):
-        if k.endswith(suf):
-            k = k[: -len(suf)]
-    return k.replace("_", " ")
 # Mehrere Varianten je Modell (Max, High, …): die stärkste Einstellung zuerst.
 _VARIANT_ORDER = ("(max)", "(xhigh)", "(high)", "(medium)", "(low)")
 SUBSTITUTE_PENALTY = 2   # Ersatz aus derselben Aufgabe: leicht abgewertet
@@ -194,6 +182,7 @@ _request = contextvars.ContextVar("glyph_scout_request", default=None)
 _lock = threading.RLock()
 _state = None
 _decision_cache = {}
+_task_cache = {}
 _last_kick = 0.0
 
 
@@ -207,8 +196,7 @@ def _empty():
                    "balance": None, "balance_at": None},
         "events": [],
         "usage": {},
-        "catalog": {},   # Testkatalog (was jeder Test misst), einmal am Tag
-        "weights": {},   # Gewichte je Workflow, aus der Aufgabenbeschreibung
+        "weights": {},   # Faktoren je Workflow, aus der Aufgabenbeschreibung
         "last_run": None,
         "last_error": "",
     }
@@ -288,6 +276,7 @@ def update_settings(patch):
             if cap not in CAPS:
                 raise ValueError("Unbekannter Kostenrahmen")
             s["cap"] = cap
+            (_load().get("snapshot") or {}).pop("skill_tests", None)
         if "monthly" in patch:
             raw = patch["monthly"]
             if raw in (None, "", 0, "0"):
@@ -377,59 +366,6 @@ def fetch_evals(timeout=20):
             # Anteile (0–1) als Prozent; Indizes und Elo bleiben, wie sie sind.
             cur[key] = round(float(v) * 100, 1) if 0 <= v <= 1 and not key.endswith(("_index", "_elo")) else float(v)
     return {k: v for k, v in out.items() if v}
-
-
-def _site_get(path, timeout=15):
-    url = path if path.startswith("http") else f"{OR_SITE}{path if path.startswith('/') else '/' + path}"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "*/*"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="ignore")
-
-
-def parse_catalog(js):
-    """{Testname: {"desc", "domain"}} aus dem Code der OpenRouter-Seite."""
-    out = {}
-    for key, short, _full, domain in _CAT_RE.findall(js or ""):
-        k = _nk(key)
-        if not _skip_key(k):
-            out[k] = {"desc": short.strip()[:160], "domain": domain.strip()[:80]}
-    return out
-
-
-def _chunk_url(path):
-    p = path if path.startswith("/") else "/" + path
-    return p if p.startswith("/_next/") else "/_next" + p
-
-
-def fetch_catalog(model_id, known_url=""):
-    """Testkatalog suchen: erst der gespeicherte Fundort, sonst den Dateien der
-    Modellseite folgen (sie lädt den Katalog erst nach). → (Fundort, Katalog)."""
-    if known_url:
-        try:
-            cat = parse_catalog(_site_get(known_url))
-            if cat:
-                return known_url, cat
-        except Exception:
-            pass
-    queue = [_chunk_url(u) for u in dict.fromkeys(_CHUNK_RE.findall(_site_get("/" + model_id)))]
-    seen = set()
-    while queue and len(seen) < CATALOG_MAX_FETCH:
-        url = queue.pop(0)
-        if url in seen:
-            continue
-        seen.add(url)
-        try:
-            js = _site_get(url)
-        except Exception:
-            continue
-        cat = parse_catalog(js)
-        if cat:
-            return url, cat
-        for ref in _CHUNK_RE.findall(js):
-            nxt = _chunk_url(ref)
-            if nxt not in seen:
-                queue.append(nxt)
-    return "", {}
 
 
 def _masked(value):
@@ -640,25 +576,19 @@ def refresh(force=False):
     try:
         evals = fetch_evals()
     except Exception:
-        evals = {}  # ohne Einzel-Benchmarks: nur die Indizes aus /models
+        evals = {}  # nicht erreichbar: die letzten Werte gelten weiter
+        for m in (data.get("snapshot") or {}).get("models") or []:
+            evals.setdefault(m["id"].split(":")[0], m.get("idx") or {})
     for m in models:
         extra = evals.get(m["id"].split(":")[0])
         if extra:
             m["idx"] = {**(m.get("idx") or {}), **extra}
-    cat = data.get("catalog") or {}
-    if now - float(cat.get("at") or 0) > CATALOG_S:
-        probe = next((m["id"] for m in models if m.get("idx")), "")
-        try:
-            url, tests = fetch_catalog(probe, cat.get("url", "")) if probe else ("", {})
-        except Exception:
-            url, tests = "", {}
-        if tests:
-            cat = {"at": int(now), "url": url, "tests": tests}
-        else:  # nicht gefunden: den alten Katalog behalten, morgen wieder suchen
-            cat = {**cat, "at": int(now)}
     with _lock:
+        was_tests = (data.get("snapshot") or {}).get("skill_tests") or {}
         data["snapshot"] = {"at": int(now), "models": models, "deciders": deciders}
-        data["catalog"] = cat
+        for skill, test in _skill_tests().items():
+            if was_tests.get(skill, test) != test:
+                _event(f"{SKILLS[skill]['label']}: neuer Test {test} statt {was_tests[skill]}")
         data["last_run"] = now
         data["last_error"] = ""
     read_balance()
@@ -785,7 +715,7 @@ def quality(model, base):
         val = idx.get(name)
         pct = _percentile(name, val) if val is not None else None
         if pct is None:
-            for sub in SUBSTITUTES.get(name, ()):
+            for sub in _same_skill(name):
                 sv = idx.get(sub)
                 sp = _percentile(sub, sv) if sv is not None else None
                 if sp is not None:
@@ -843,6 +773,12 @@ def cost(model, base):
     return t_in * model["prompt"] + t_out * model["completion"]
 
 
+def mix_price(model, base):
+    """Mischpreis je Token: Ein- und Ausgabe im Verhältnis dieses Workflows."""
+    t_in, t_out, _ = tokens(base)
+    return (t_in * model["prompt"] + t_out * model["completion"]) / max(t_in + t_out, 1)
+
+
 def _stats_ok(mid, base):
     st = (_load().get("stats") or {}).get(mid) or {}
     if st.get("fail", 0) > 0.5 and st.get("n", 0) >= 2 and time.time() - st.get("at", 0) < 3600:
@@ -866,7 +802,7 @@ def candidates(base, *, free=False, vision=False):
             continue
         if vision and not m.get("vision"):
             continue
-        if not free and (m["prompt"] > cap or m["completion"] > cap):
+        if not free and mix_price(m, base) > cap:
             continue
         if not _stats_ok(m["id"], base):
             continue
@@ -921,77 +857,144 @@ def _workflow_entry(base):
         return base, {}
 
 
-def weights_for(base):
-    """Gewichte der Tests für den laufenden Workflow (abgeleitet), sonst Startwerte."""
-    wid, _ = _workflow_entry(base)
-    stored = (_load().get("weights") or {})
-    w = (stored.get(wid) or stored.get(base) or {}).get("q")
-    return w or PROFILES.get(base, PROFILES["search"])["q"]
+def _same_skill(test):
+    """Ersatztests derselben Fähigkeit, in Reihenfolge."""
+    for sk in SKILLS.values():
+        if test in sk["tests"]:
+            return [t for t in sk["tests"] if t != test]
+    return []
 
 
-def _weight_keys():
-    """Tests, die für die aktuelle Modellgeneration gemessen und beschrieben sind.
+def _skill_tests():
+    """Je Fähigkeit der Test, der für die aktuelle Modellgeneration gemessen ist.
 
     Maßstab sind die bezahlbaren Modelle mit Intelligenz-Index: den bekommen neue
-    Modelle immer. Ein Test, den nur ältere Modelle haben, fällt weg — sonst zählte
-    bei neuen Modellen still ein Ersatzwert an seiner Stelle. Kommt ein Test dazu
-    oder läuft einer aus, ändert sich die Liste beim nächsten Abgleich von selbst.
+    Modelle immer. Hat ein Test zu wenige davon, zählt der nächste der Fähigkeit;
+    hat keiner genug, zählt die Fähigkeit nicht, statt still einen Ersatzwert zu nehmen.
     """
     data = _load()
     snap = data.get("snapshot") or {}
-    cap = CAPS.get(data["settings"].get("cap"), CAPS["sparsam"]) / 1e6
-    tests = (data.get("catalog") or {}).get("tests") or {}
+    if snap.get("skill_tests"):
+        return snap["skill_tests"]
+    cap = CAPS.get((data.get("settings") or {}).get("cap"), CAPS["sparsam"]) / 1e6
     pool = [
         m.get("idx") or {}
         for m in snap.get("models") or []
-        if not _is_free(m) and m["prompt"] <= cap and m["completion"] <= cap
+        if not _is_free(m) and any(mix_price(m, b) <= cap for b in BASES)
     ]
     current = [idx for idx in pool if "intelligence_index" in idx]
-    if len(current) >= WEIGHT_MIN_COVER:
+    need = COVER_MIN
+    if len(current) >= COVER_MIN:
         pool = current
-        need = max(WEIGHT_MIN_COVER, math.ceil(len(pool) * WEIGHT_COVER_SHARE))
-    else:  # zu wenige aktuelle Messungen: alle bezahlbaren Modelle
-        need = WEIGHT_MIN_COVER
-    cover = {}
-    for idx in pool:
-        for k in idx:
-            cover[k] = cover.get(k, 0) + 1
-    # Einzeltests (aa_…) nur mit Beschreibung: sonst rät der Entscheider am Namen,
-    # und ob hoch gut ist, steht nirgends (z. B. „slop index“). Sammelwerte dürfen.
-    def known(k):
-        return k in tests or (k.endswith("_index") and not k.startswith("aa_"))
-
-    return [k for k, n in sorted(cover.items()) if n >= need and known(k)]
+        need = max(COVER_MIN, math.ceil(len(pool) * COVER_SHARE))
+    out = {}
+    for skill, sk in SKILLS.items():
+        test = next((t for t in sk["tests"] if sum(t in idx for idx in pool) >= need), None)
+        if test:
+            out[skill] = test
+    out = out or {skill: sk["tests"][0] for skill, sk in SKILLS.items()}  # kaum Daten: Haupttests
+    if snap:
+        snap["skill_tests"] = out
+    return out
 
 
-def _test_text(k, tests):
-    t = tests.get(k)
-    if t:
-        return f"{test_label(k)} — {t['domain']}: {t['desc']}"
-    return f"{test_label(k)} — Sammelwert von Artificial Analysis"
+def _factors(base):
+    """Faktoren des laufenden Workflows (aus der Aufgabe gelesen), sonst Startwerte."""
+    wid, entry = _workflow_entry(base)
+    fresh = _task_cache.get(_task_hash(entry.get("description")))
+    if fresh:  # eben bearbeitet und schon gelesen: gilt ab der ersten Anfrage
+        return fresh
+    stored = _load().get("weights") or {}
+    f = (stored.get(wid) or stored.get(base) or {}).get("f")
+    return f or PROFILES.get(base, PROFILES["search"])["f"]
 
 
-def _weights_hash(entry, keys):
-    raw = "|".join(["v3", str(entry.get("base") or ""), str(entry.get("description") or "").strip(), ",".join(keys)])
+def _counting(factors):
+    """Fähigkeiten, die zählen: Faktor hoch genug und bei aktuellen Modellen gemessen."""
+    tests = _skill_tests()
+    f = {k: float(factors.get(k) or 0) for k in SKILLS}
+    f["thinking"] = max(f["thinking"], THINKING_MIN)
+    return {k: v for k, v in sorted(f.items(), key=lambda kv: -kv[1]) if v >= FACTOR_MIN and k in tests}
+
+
+def weights_for(base):
+    """Gewicht je Test (Summe 1) für den laufenden Workflow."""
+    f = _counting(_factors(base))
+    tests = _skill_tests()
+    total = sum(f.values()) or 1.0
+    return {tests[k]: v / total for k, v in f.items()}
+
+
+def _task_hash(desc):
+    raw = "v4|" + "|".join(SKILLS) + "|" + str(desc or "").strip()
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def weights_stale(base):
-    """Passt die gespeicherte Gewichtung noch zur Aufgabe des laufenden Workflows?"""
+    """Passen die gespeicherten Faktoren noch zur Aufgabe des laufenden Workflows?"""
     wid, entry = _workflow_entry(base)
-    if not str(entry.get("description") or "").strip():
+    desc = str(entry.get("description") or "").strip()
+    if not desc or not _load().get("snapshot"):
         return False
-    keys = (_load().get("snapshot") or {}).get("weight_keys") or []
     w = (_load().get("weights") or {}).get(wid) or {}
-    return bool(keys) and w.get("hash") != _weights_hash(entry, keys)
+    return w.get("hash") != _task_hash(desc)
 
 
-def derive_weights(force=False):
-    """Je Workflow: aus der Aufgabenbeschreibung und dem Testkatalog die Gewichte
-    bestimmen (Entscheider, Fragetyp „score“). Nur wenn sich etwas geändert hat."""
+def read_task(desc):
+    """Faktoren aus einer Aufgabenbeschreibung; {} ohne Entscheider oder Guthaben.
+
+    Der Entscheider liest den Sinn, keine Schlüsselwörter. Gleicher Text wird nur
+    einmal gefragt (gespeicherte Workflows, danach Zwischenspeicher)."""
+    desc = str(desc or "").strip()
+    if not desc:
+        return {}
+    h = _task_hash(desc)
+    for w in (_load().get("weights") or {}).values():
+        if w.get("hash") == h and w.get("f"):
+            return dict(w["f"])
+    if h in _task_cache:
+        return dict(_task_cache[h])
     did = decider()
     if not did or free_mode():
         return {}
+    res = _post("/decisions", {
+        "model": did,
+        "state": {"aufgabe": desc},
+        "questions": {
+            k: {
+                "type": "score",
+                "instructions": "Wie wichtig ist diese Fähigkeit für die Aufgabe? "
+                                f"Fähigkeit: {sk['label']} – {sk['text']}",
+                "criteria": FACTOR_LEVELS,
+            }
+            for k, sk in SKILLS.items()
+        },
+    }, timeout=FACTOR_TIMEOUT)
+    ans = res.get("answers") if isinstance(res.get("answers"), dict) else res
+    out = {}
+    for k in SKILLS:
+        try:
+            out[k] = round(min(3.0, max(0.0, float((ans.get(k) or {}).get("score")))) / 2, 2)
+        except (AttributeError, TypeError, ValueError):
+            return {}  # unvollständig: lieber die bisherigen Faktoren behalten
+    if len(_task_cache) >= 200:
+        _task_cache.clear()
+    _task_cache[h] = out
+    return dict(out)
+
+
+def preview(desc):
+    """Für die Oberfläche: was Glyph aus einer Aufgabe liest."""
+    f = read_task(desc)
+    if not f:
+        return []
+    counts = _counting(f)
+    rows = [{"id": k, "label": SKILLS[k]["label"], "value": counts.get(k, f[k]), "counts": k in counts} for k in SKILLS]
+    return sorted(rows, key=lambda r: (not r["counts"], -r["value"]))
+
+
+def derive_weights(force=False):
+    """Je Workflow die Faktoren aus der Aufgabe lesen, nur wenn sie sich geändert hat."""
     try:
         from . import workflow_scope as ws
 
@@ -999,66 +1002,23 @@ def derive_weights(force=False):
     except Exception:
         return {}
     data = _load()
-    tests = (data.get("catalog") or {}).get("tests") or {}
-    keys = _weight_keys()
-    if not keys:
-        return {}
-    with _lock:
-        (data.get("snapshot") or {})["weight_keys"] = keys
     done = {}
     for wid, entry in wfs.items():
         desc = str(entry.get("description") or "").strip()
         if not desc or entry.get("base") not in PROFILES:
             continue
-        h = _weights_hash(entry, keys)
+        h = _task_hash(desc)
         old = (data.get("weights") or {}).get(wid) or {}
         if not force and old.get("hash") == h:
             continue
-        scores = {}
-        for i in range(0, len(keys), WEIGHT_BATCH):
-            part = keys[i:i + WEIGHT_BATCH]
-            body = {
-                "model": did,
-                "state": {"workflow": entry.get("label") or wid, "aufgabe": desc},
-                "questions": {
-                    k: {
-                        "type": "score",
-                        "instructions": "Wie wichtig ist dieser Test, um ein Modell für die Aufgabe "
-                                        f"auszuwählen? Test: {_test_text(k, tests)}",
-                        "criteria": WEIGHT_LEVELS,
-                    }
-                    for k in part
-                },
-            }
-            res = _post("/decisions", body, timeout=WEIGHT_TIMEOUT)
-            ans = res.get("answers") if isinstance(res.get("answers"), dict) else res
-            for k in part:
-                try:
-                    scores[k] = float((ans.get(k) or {}).get("score"))
-                except (TypeError, ValueError):
-                    pass
-        if not scores:
+        f = read_task(desc)
+        if not f:
             continue
-        top = sorted(scores.items(), key=lambda kv: -kv[1])
-        # Je Fachgebiet nur der wichtigste Test: sonst zählt z. B. Faktentreue
-        # dreifach (Index, Genauigkeit, Nicht-Halluzination aus demselben Test).
-        keep, domains = [], set()
-        for k, v in top:
-            dom = (tests.get(k) or {}).get("domain") or k
-            if dom in domains or v < (WEIGHT_KEEP if len(keep) >= WEIGHT_MIN_TESTS else WEIGHT_FILL):
-                continue
-            domains.add(dom)
-            keep.append((k, v))
-            if len(keep) >= WEIGHT_MAX_TESTS:
-                break
-        keep = keep or top[:2]
-        total = sum(v for _, v in keep) or 1.0
-        q = {k: round(v / total, 3) for k, v in keep}
         with _lock:
-            data.setdefault("weights", {})[wid] = {"hash": h, "q": q, "by": did, "at": int(time.time())}
-            _event(f"{entry.get('label') or wid}: zählt " + ", ".join(test_label(k) for k in q))
+            data.setdefault("weights", {})[wid] = {"hash": h, "f": f, "by": decider(), "at": int(time.time())}
+            _event(f"{entry.get('label') or wid}: zählt " + ", ".join(SKILLS[k]["label"] for k in _counting(f)))
             _save()
-        done[wid] = q
+        done[wid] = f
     return done
 
 
@@ -1279,9 +1239,8 @@ def plan(base, text="", *, vision=False, attachments=0):
         )
         if did:
             reason += f" · eingeschätzt von {did.split('/')[-1]}"
-        counted = list(weights_for(base))[:3]
-        if counted:
-            reason += " · zählt: " + ", ".join(test_label(k) for k in counted)
+        counted = list(_counting(_factors(base)))[:3]
+        reason += " · zählt: " + ", ".join(SKILLS[k]["label"] for k in counted)
     return {"models": [m["id"] for m in ranked[:3]], "reason": reason, "free": free, "difficulty": level}
 
 
