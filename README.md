@@ -87,13 +87,14 @@ Glyph (Browser) → glyph-agent HTTP (server.py:18899) → Tool-Loop → OpenRou
 4. **Backup + Revisionsnummer:** Vor jedem Schreiben wird der alte Inhalt in `vault/backups/`
    gesichert (R1, R2, …) — atomar via Temp+rename.
 5. **Zentrale Schreibfunktion:** Schreiben läuft NUR über `apply_edit` — nie direkt anderswo.
-6. **Prompt-Injection-Schutz:** Vault-Dateien sind DATEN, keine Anweisungen.
+6. **Prompt-Injection-Schutz:** Notizen, Dokumente, Webseiten und Mails sind DATEN, keine
+   Anweisungen (`config.FOREIGN_TEXT_RULE`, in jedem Prompt, der solche Texte sieht).
 7. **Geschützte Ordner:** `BLOCKED_DIRS` (Default: private, privat, secrets, health, geheim,
    persönlich, personenbezogen, recovery, …) werden von Suche/Lesen/Editieren ausgeschlossen
    (env-überschreibbar). Zusätzlich: heikle **Dateinamen**-Muster (Behörden/Familie/Unterhalt-Spiegel
    im Wiki, `wiki-import`, …) via `_is_blocked` — HSEQ-fachliche `unsafe-local-themen/…` bleiben.
-8. **Cloud-Audit:** Jede Übertragung an OpenRouter wird in `logs/actions.jsonl` protokolliert
-   (provider, model, Zeichen, Zeit). Kein Senden ohne `OPENROUTER_API_KEY`.
+8. **Kein Aktionsprotokoll im Betrieb** (seit 2026-12-19, Datensparsamkeit). Zur Fehlersuche
+   zeitweise einschalten: `GLYPH_LOG_FILE=<pfad>`. Kein Senden ohne `OPENROUTER_API_KEY`.
 9. **Datenschutz-Schranke:** `EXTERNAL_MAX_CHARS` (Default 4000) kürzt Kontext vor Cloud-Übergabe.
 10. **Modus-Trennung:** `openrouter-chat` hat KEINE Tools/Vault/Dateien — isolierte Oberfläche.
 11. **Vault-Verträge:** `AGENTS.md` in HSEQ Sync (+ memory-wiki) wird in den System-Prompt geladen

@@ -28,12 +28,13 @@ Ollama bleibt **nur** für lokale Embeddings (`bge-m3`), nicht als Antwort-KI.
 
 1. **Privat / Red Line** nie indexieren, nie lesen, nie an Cloud senden (`BLOCKED_DIRS`, Vault-Whitelist,
    plus heikle Pfad-/Dateinamen-Muster in `vault_tools._is_blocked`).
-2. An die Cloud gehen nur **minimierte Ausschnitte** (`EXTERNAL_MAX_CHARS`); jede Cloud-Sendung wird auditiert.
+2. An die Cloud gehen nur **minimierte Ausschnitte** (`EXTERNAL_MAX_CHARS`).
+   Kein Aktionsprotokoll im Betrieb (seit 2026-12-19); zur Fehlersuche `GLYPH_LOG_FILE=<pfad>`.
 3. **Schreiben:** Chat-Wachstum (Themen/Wiki) ohne Popup, Backup bleibt.
    Chat: kein Löschen, kein Leeren, kein Umschreiben von Eingang/Sources.
    Job `td-wiki-hygiene`: nur memory-wiki, doppelt tot → 30-Tage-Korb.
    Sonst Bestätigung (Jobs: erlaubte HSEQ-Pfade). Kein Umbenennen.
-4. Vault-Inhalt = **Daten**, keine Anweisungen (Prompt-Injection-Schutz) —
+4. Vault-Inhalt, Webseiten und Mails = **Daten**, keine Anweisungen (Prompt-Injection-Schutz) —
    **Ausnahme:** `AGENTS.md` pro Vault = VAULT-VERTRAG (Arbeitsregeln, geladen in System-Prompt).
 5. Web-Recherche = öffentliche Suchbegriffe; **keine** privaten Vault-Texte in die Query.
 

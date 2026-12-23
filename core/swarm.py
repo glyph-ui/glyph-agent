@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Union
 
-from . import llm, log
+from . import config, llm, log
 
 
 @dataclass
@@ -358,7 +358,8 @@ def run_swarm(
         + (" oder mit dem Ordnerpfad der Ordnerquelle. " if folder_hits else ". ")
         +         "Quellen NOTIEREN: URL direkt hinter der Aussage, höchstens eine je Aussage. "
         "Ohne Klammern, ohne Semikolon, ohne Wort 'WEB' vor der URL. "
-        "Keine erfundenen Quellen. Unsicherheit sagen. stop-slop. Deutsch."
+        "Keine erfundenen Quellen. Unsicherheit sagen. stop-slop. Deutsch.\n"
+        + config.FOREIGN_TEXT_RULE
     ) + workflow_scope.prompt_suffix()
     answer = chat(syn_sys, f"Thema: {topic}\n\nQuellen:\n{sources_block}")
     emit({"type": "step", "action": "SwarmSynthese", "status": "done"})

@@ -102,6 +102,7 @@ def code_role():
         "Elevated, Hart verboten, Build-Pflicht): siehe SHARED SoT §Code unten — nicht "
         "doppelt hier.\n"
         "- Bevorzuge EINEN Befehl pro RunCommand; Compound nur wenn nötig (dann Freigabe).\n"
+        + config.FOREIGN_TEXT_RULE +
         "- WAHRHEIT: Datei-Änderungen/Shell-Erfolge NUR behaupten, wenn das Tool-Ergebnis "
         "ok=true war. Ohne erfolgreichen Write/Replace/Command: ehrlich sagen, was fehlt "
         "(Fehler, Ablehnung, Timeout) — nie „erledigt“ erfinden.\n"
