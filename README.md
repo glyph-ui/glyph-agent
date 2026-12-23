@@ -75,15 +75,21 @@ Glyph (Browser) → glyph-agent HTTP (server.py:18899) → Tool-Loop → OpenRou
 ```
 
 - **Keine große Agenten-Bibliothek**, keine MCP.
-- Werkzeuge = einfache Python-Funktionen (`core/vault_tools.py`) mit Whitelist + Bestätigung.
+- Werkzeuge = einfache Python-Funktionen (`core/vault_tools.py`) mit Whitelist und Schreibregeln je Zugang.
 - Nur Python-stdlib + Ollama für Embeddings; Web-Recherche optional Exa/TinyFish.
 
 ## Sicherheitsmaßnahmen
 
 1. **Pfad-Sicherheit:** Zugriff nur innerhalb des Vaults (Block gegen `../`-Escape/Symlinks).
 2. **Kein Löschen/Umbenennen** — nur Lesen, Erstellen, Bearbeiten.
-3. **Änderungsvorschau (Diff):** Vor jedem Schreiben zeigt der Agent einen Unified-Diff;
-   du bestätigst, sonst wird nichts geschrieben.
+3. **Schreibrechte je Zugang (°_Agent):**
+   - **Mac-App:** alle Lese- und Suchwerkzeuge. Der Chat legt unter `Themen/` und in den Wiki-Ordnern
+     `concepts|entities|syntheses` ohne Rückfrage an und ergänzt; unter `sources/` nur neu anlegen.
+     Korrekturvorschläge gehen nach `pending-contract.md`. Alles andere, auch `MessageSend`,
+     lehnt der Server ab (`core/vault_write_policy.py`).
+   - **glyph-ui.com:** nur suchen, lesen und Dateien zum Herunterladen erstellen, kein Schreiben in
+     den Vault. Das gilt für Hauptzugang (Anmeldung 30 Tage) und Gast
+     (30 Minuten) (`core/web_surface.py`).
 4. **Backup + Revisionsnummer:** Vor jedem Schreiben wird der alte Inhalt in `vault/backups/`
    gesichert (R1, R2, …) — atomar via Temp+rename.
 5. **Zentrale Schreibfunktion:** Schreiben läuft NUR über `apply_edit` — nie direkt anderswo.
@@ -221,7 +227,7 @@ glyph-agent/
 | ExtractUrl / FetchUrl / **BrowseUrl** (TinyFish) | feine Zielseiten / Summary |
 | **ReadPdf** | PDF im Vault via pdftotext (graceful) |
 | **MailList** / **MailRead** | himalaya (graceful) |
-| **MessageSend** | openclaw message send (Confirm, graceful) |
+| **MessageSend** | openclaw message send; im Chat derzeit gesperrt (kein Freigabe-Dialog) |
 | ObsidianOpen | optional kepano-CLI, pfadgebunden |
 
 Kein Shell im Agent-Modus.
