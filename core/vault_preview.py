@@ -288,6 +288,11 @@ def preview_vault_hits(query, top_k=8, budget_s=None, now=None, folder=None):
 
     if _ws.is_web():
         hits = [h for h in hits if h.get("kind") == "web" or not _ws.denied(h.get("path"))]
+    content_paths = {
+        _disk_id(r.get("path")) for r in found.get("results") or []
+        if isinstance(r, dict) and r.get("path")
+    }
+    hits = _mark_hits(q, hits, content_paths)
     status = "success" if hits else (found.get("status") or "empty")
     return {
         "ok": True,
@@ -299,6 +304,38 @@ def preview_vault_hits(query, top_k=8, budget_s=None, now=None, folder=None):
         "fallback": fallback,
         "tried": tried,
     }
+
+
+def _mark_hits(query, hits, content_paths):
+    """Trefferart je Datei/Ordner und Nebentreffer kennzeichnen (Retest, Punkt 4).
+
+    treffer: "name" = nur der Name passt · "inhalt" = Fundstelle im Text.
+    neben:   True, wenn höchstens die Hälfte der Suchbegriffe im Namen steht
+             („Checkliste QM“ bei „Checkliste Brandschutz“) bzw. im Text und Pfad
+             gar keiner. Nebentreffer bleiben wählbar, stehen aber hinten.
+    """
+    from . import tool_loop
+    from .source_rank import _fold, query_terms
+
+    # Füllwörter raus („Welche Unterlagen gibt es zu …“), sonst gälte der
+    # Ordner „Brandschutz“ bei einer Brandschutz-Frage als Nebentreffer.
+    filler = {"such", "suche", "steh", "steht", "zeig", "gibt", "find", "finde"}
+    terms = [t for t in query_terms(tool_loop._pdf_focus_query(query)) if t not in filler]
+    out = []
+    for hit in hits:
+        if hit.get("kind") == "web":
+            out.append(hit)
+            continue
+        h = dict(hit)
+        by_text = h.get("kind") == "file" and _disk_id(h.get("path")) in content_paths
+        h["treffer"] = "inhalt" if by_text else "name"
+        hay = _fold(f"{h.get('path') or ''} {(h.get('excerpt') or '') if by_text else ''}")
+        found = sum(1 for t in terms if t in hay)
+        h["neben"] = bool(terms) and (
+            found == 0 if by_text or len(terms) == 1 else found * 2 <= len(terms)
+        )
+        out.append(h)
+    return sorted(out, key=lambda h: bool(h.get("neben")))
 
 
 def _scope_path(folder):

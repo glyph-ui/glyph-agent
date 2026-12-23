@@ -555,8 +555,19 @@ class OpenRouterProvider(ModelProvider):
             if hasattr(self, "used_fallback"):
                 self.used_fallback = bool(plan.get("free"))
             return text_out
-        if last_err is not None:
-            raise last_err
+        if last_err is None:
+            return None
+        if model_scout.free_mode():
+            # Unter der Reserve nie von selbst auf ein bezahltes Modell wechseln.
+            # Ohne Rohtext des Anbieters (enthält Konto-Kennungen).
+            log.warning("Alle kostenlosen Modelle ausgefallen, zuletzt: %s", last_err)
+            raise RuntimeError(
+                "HTTP 429 (rate limit): Gerade antwortet kein kostenloses Modell. "
+                "Das Guthaben liegt unter der eingestellten Reserve, deshalb "
+                "bleiben bezahlte Modelle aus. Bitte später erneut versuchen "
+                "oder Guthaben aufladen."
+            ) from last_err
+        log.warning("Automatik ausgefallen (%s) — eingestelltes Modell übernimmt", last_err)
         return None
 
     def _with_free_fallback(self, messages, temperature, timeout=None):

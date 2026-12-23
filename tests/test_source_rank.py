@@ -275,12 +275,42 @@ class SourceDisciplineTests(unittest.TestCase):
             "https://blog.example/trgs-400",
         ])
 
+    def test_rule_without_kind_or_with_old_number_is_same_document(self):
+        rid = source_rank.regulation_id
+        self.assertEqual(rid("DGUV 205-003 Brandschutzbeauftragte"), "dguv-information-205-003")
+        self.assertEqual(rid("DGUV 112-190"), "dguv-regel-112-190")
+        self.assertEqual(rid("BGI 847 Brandschutz (DGUV Information 205-003)"),
+                         "dguv-information-205-003")
+        self.assertEqual(rid("BGI 847"), "bgi-847")
+
+    def test_everyday_question_gets_its_rule(self):
+        fq = source_rank.focus_query
+        q = fq("Welche Prüffrist gilt für Feuerlöscher?")
+        self.assertIn("ASR A2.2", q)
+        self.assertEqual(source_rank.primary_domains_for(q), ["baua.de"])
+        for same in ("Feuerlöscher Prüffrist nach § 35g StVZO", "Welcher Feuerlöscher für die Küche?",
+                     "Prüffrist TRBS 1201 Feuerlöscher", "Eiffelturm Höhe"):
+            self.assertEqual(fq(same), same)
+
     def test_rule_only_in_url_is_no_cross_host_duplicate(self):
         rows = [
             {"title": "Brandschutzbeauftragte bestellen", "url": "https://www.bgn.de/205-003"},
             {"title": "DGUV Information 205-003", "url": "https://publikationen.dguv.de/regelwerk/3872"},
         ]
         self.assertEqual(len(source_rank.dedupe_sources(rows)), 2)
+
+    def test_rule_beats_its_amendment_sheet_and_short_overview(self):
+        base = "https://www.baua.de/DE/Angebote/Regelwerk/ASR/"
+        amend = {"title": "ASR A2.2 Maßnahmen gegen Brände", "url": base + "pdf/ASR-A2-2-Aenderungen-3"}
+        page = {"title": "BAuA - ASR A2.2", "url": base + "ASR-A2-2", "_text": "x" * 2600}
+        full = {"title": "ASR A2.2", "url": base + "pdf/ASR-A2-2.pdf", "_text": "x" * 41000}
+        for rows in ([amend, page, full], [full, page, amend], [page, amend, full]):
+            self.assertEqual([r["url"] for r in source_rank.dedupe_sources(rows)], [full["url"]])
+        old = {"title": "DGUV Information 205-003", "url": "https://publikationen.dguv.de/205-003_2014.pdf",
+               "_text": "x" * 90000}
+        new = {"title": "DGUV Information 205-003", "url": "https://publikationen.dguv.de/regelwerk/3872"}
+        for rows in ([old, new], [new, old]):
+            self.assertEqual([r["url"] for r in source_rank.dedupe_sources(rows)], [new["url"]])
 
     def test_newer_dated_edition_wins(self):
         rows = [

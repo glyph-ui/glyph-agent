@@ -258,8 +258,10 @@ def web_search(query, count=5, source="both", include_domains=None, attach_top=T
         src, domains = plan[0]
         if domains:
             return [_without_inline(r) for r in _search_sources(query, count, src, domains)]
+        from .source_rank import focus_query
+
         ranked = _search_ranked(query, count, src)
-        return _attach_contents(ranked, attach_top, query)
+        return _attach_contents(ranked, attach_top, focus_query(query))
     return _search_plan(query, count, plan, include_domains, attach_top)
 
 
@@ -284,7 +286,9 @@ def _search_plan(query, count, plan, include_domains, attach_top):
     rows = _dedupe_rows(merged)[: min(12, count * len(plan))]
     if include_domains:
         return [_without_inline(r) for r in rows]
-    return _attach_contents(rows, attach_top, query)
+    from .source_rank import focus_query
+
+    return _attach_contents(rows, attach_top, focus_query(query))
 
 
 def _search_sources(query, count, src, include_domains):
@@ -310,20 +314,23 @@ def _search_ranked(query, count, src):
     """
     from .research import is_legal_query
     from .source_rank import (
-        annotate, dedupe_sources, doc_year, preferred_domains,
-        primary_domains_for, rank_key, relevance, source_kind,
+        annotate, dedupe_sources, doc_year, focus_query, preferred_domains,
+        primary_domains_for, rank_key, regulation_id, relevance, source_kind,
     )
 
     names = ("exa", "tinyfish") if src == "both" else (src,)
     passes = [None]
+    focus = focus_query(query)
+    queries = {}
     if is_legal_query(query):
         passes.append(preferred_domains())
         # Genannte Regelwerke gezielt auf ihrer Primärdomain suchen (V1):
         # ASR/TRGS → baua.de, DGUV → dguv.de, § / Gesetzeskürzel → Gesetzestext.
-        targeted = primary_domains_for(query)
+        targeted = primary_domains_for(focus)
         if targeted:
+            queries[len(passes)] = focus
             passes.append(targeted)
-    buckets = _gather(query, count, names, passes)
+    buckets = _gather(query, count, names, passes, queries)
     flat = []
     # Gezielte und amtliche Durchgänge zuerst: bei Doppelten bleibt die
     # amtliche Fassung stehen, nicht der Spiegel auf einer Ratgeberseite.
@@ -335,13 +342,19 @@ def _search_ranked(query, count, src):
     for row in deduped:
         item = annotate(row)
         if isinstance(item, dict):
-            item["relevance"] = relevance(query, item)
+            item["relevance"] = relevance(focus, item)
             item["quelle"] = source_kind(item)
             year = doc_year(item)
             if year:
                 item["stand"] = year
         ranked.append(item)
-    ranked.sort(key=lambda r: rank_key(query, r))
+    ranked.sort(key=lambda r: rank_key(focus, r))
+    if focus != query:
+        # Das zuständige Regelwerk selbst zuerst: nur die ersten Treffer
+        # bekommen Volltext, sein Titel nennt die Alltagsbegriffe aber nicht.
+        rule = regulation_id(focus)
+        ranked.sort(key=lambda r: not (
+            r.get("quelle") == "amtlich" and regulation_id(r.get("title") or "") == rule))
     return ranked[:count]
 
 
@@ -451,18 +464,23 @@ def _as_text(raw):
     return str(raw)
 
 
-def _gather(query, count, names, domain_passes):
-    """(name, index) → Zeilen. Index 0 ist der erste Durchgang."""
+def _gather(query, count, names, domain_passes, queries=None):
+    """(name, index) → Zeilen. Index 0 ist der erste Durchgang.
+
+    queries: abweichende Suchanfrage je Durchgang (Index → Text).
+    """
+    queries = queries or {}
     tasks = [(name, idx, dom) for name in names for idx, dom in enumerate(domain_passes)]
 
-    def _run(name, domains):
+    def _run(name, idx, domains):
+        q = queries.get(idx, query)
         if name == "exa":
-            return search_exa(query, count=count, include_domains=domains)
-        return search_tinyfish(query, count=count, include_domains=domains)
+            return search_exa(q, count=count, include_domains=domains)
+        return search_tinyfish(q, count=count, include_domains=domains)
 
     out = {(name, idx): [] for name, idx, _dom in tasks}
     with ThreadPoolExecutor(max_workers=max(1, len(tasks))) as pool:
-        futs = {pool.submit(_run, name, dom): (name, idx) for name, idx, dom in tasks}
+        futs = {pool.submit(_run, name, idx, dom): (name, idx) for name, idx, dom in tasks}
         for fut in as_completed(futs):
             key = futs[fut]
             try:

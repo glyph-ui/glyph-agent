@@ -311,14 +311,21 @@ _REG_KIND = {"v": "vorschrift", "r": "regel", "i": "information", "g": "grundsat
 
 def regulation_id(text):
     """Erstes Regelwerk im Text als Schlüssel („dguv-information-205-003“)."""
-    m = _REG_RE.search(_fold(text).replace("_", " "))
-    if not m:
+    found = list(_REG_RE.finditer(_fold(text).replace("_", " ")))
+    if not found:
         return ""
+    m = found[0]
+    if m.group("kind").lower().startswith("bg"):
+        # „BGI 847 (DGUV Information 205-003)“: alte Nummer, neue gilt.
+        m = next((x for x in found if x.group("kind").lower().startswith("dguv")), m)
     kind = re.sub(r"[\s-]+", " ", m.group("kind").strip().lower())
     parts = kind.split(" ")
     if parts[0] == "dguv" and len(parts) > 1:
         parts[1] = _REG_KIND.get(parts[1], parts[1])
     num = m.group("num").lower().replace(".", "-")
+    if parts == ["dguv"] and re.match(r"[123]\d\d-\d{3}$", num):
+        # „DGUV 205-003“ ohne Art: die Hunderterstelle legt sie fest.
+        parts.append({"1": "regel", "2": "information", "3": "grundsatz"}[num[0]])
     return "-".join(parts + [num])
 
 
@@ -407,17 +414,64 @@ def _outranks(row, old):
     return _newer(row, old)
 
 
+_AMENDMENT_RE = re.compile(r"\b(?:ae|a)nderung(?:en)?\b")
+
+
+def _is_amendment(row):
+    """Änderungsblatt statt Regelwerk („…/ASR-A2-2-Aenderungen-3.pdf“)."""
+    return bool(_AMENDMENT_RE.search(_fold(f"{row.get('title') or ''} {row.get('url') or ''}")))
+
+
+def _named_year(row):
+    """Jahr im Titel oder Dateinamen — anders als `published` eine Fassungsangabe."""
+    return doc_year({"title": row.get("title"), "url": row.get("url")})
+
+
 def _newer(row, old):
     """True: `row` ist die aktuellere Fassung als `old`.
 
     Mit Jahr gegen älteres Jahr gewinnt das neuere. Ohne Jahr gegen eine
     datierte Fassung gewinnt die undatierte — das ist meist die aktuelle
     Übersichtsseite, die datierte das Archiv („205-003_2014.pdf“).
+    Davor: Das Regelwerk schlägt sein Änderungsblatt („Dritte Änderung ASR
+    A2.2“ verdrängte den Volltext, Nachtest 2026-12-23), und der Volltext die
+    kurze Übersichtsseite, sofern er nicht als ältere Fassung datiert ist.
     """
+    new_a, old_a = _is_amendment(row), _is_amendment(old)
+    if new_a != old_a:
+        return old_a
+    new_t, old_t = len(str(row.get("_text") or "")), len(str(old.get("_text") or ""))
+    if max(new_t, old_t) >= 5000:
+        if new_t > 3 * old_t and not _named_year(row):
+            return True
+        if old_t > 3 * new_t and not _named_year(old):
+            return False
     new_y, old_y = doc_year(row), doc_year(old)
     if new_y and old_y:
         return new_y > old_y
     return bool(old_y and not new_y)
+
+
+# Alltagsfrage → Regelwerk, das sie beantwortet. Nur Einträge, deren Fundstelle
+# geprüft ist: ASR A2.2 Nr. 7.4.2 regelt die Wartungsfrist für Feuerlöscher und
+# wann der Hersteller sie verlängert (gelesen am 2026-12-23, baua.de).
+_TOPIC_RULES = (
+    (re.compile(r"feuerlosch(?=.*(?:pruf|wart|instandhalt|frist|intervall))|"
+                r"(?:pruf|wart|instandhalt|frist|intervall).*feuerlosch"),
+     "ASR A2.2 Instandhaltung Fristen Hersteller"),
+)
+
+
+def focus_query(query):
+    """Frage plus zuständiges Regelwerk, wenn sie keines nennt — sonst unverändert."""
+    q = str(query or "").strip()
+    if regulation_id(q) or "§" in q:
+        return q
+    low = _fold(q)
+    for pattern, extra in _TOPIC_RULES:
+        if pattern.search(low):
+            return f"{q} {extra}"
+    return q
 
 
 # Regelwerk → Primärdomain für die gezielte Zusatzsuche (V1).

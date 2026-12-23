@@ -118,6 +118,48 @@ class ScoutTest(unittest.TestCase):
         self.assertEqual(ms.on_failure("a/mid", RuntimeError("HTTP 500 Internal")), "error")
         self.assertIn("a/mid", [m["id"] for m in ms._load()["snapshot"]["models"]])
 
+    def test_tool_only_model_stays_out(self):
+        ms._load()["settings"]["cap"] = "normal"
+        err = RuntimeError("HTTP 400: The toolcall model requires a non-empty 'tools' array")
+        self.assertEqual(ms.on_failure("a/mid", err), "unfit")
+        self.assertNotIn("a/mid", [m["id"] for m in ms.candidates("search")])
+
+    def _auto(self, replies):
+        """_with_free_fallback mit gefälschtem Anbieter; Rückgabe (Provider, Aufrufe)."""
+        from core.providers.openrouter import OpenRouterProvider
+
+        p = OpenRouterProvider.__new__(OpenRouterProvider)
+        p.model, p.fallback_model, p.api_key, p.url = "own/model", "own/fallback", "k", "u"
+        p._ensure_key = lambda: None
+        p._auto_creds = lambda: ("u", "k")
+        seen = []
+
+        def chat(msgs, temperature, timeout=None, model=None, url=None, api_key=None):
+            seen.append(model)
+            if model in replies:
+                return replies[model]
+            raise RuntimeError("HTTP 500 Internal {\"user_id\":\"user_x\"}")
+
+        p._chat_completion = chat
+        return p, seen
+
+    def test_paid_auto_failure_uses_configured_model(self):
+        p, seen = self._auto({"own/fallback": "ok"})
+        with mock.patch.object(ms, "active", return_value=True), mock.patch.object(ms, "prepare"):
+            self.assertEqual(p._with_free_fallback([{"role": "user", "content": "x"}], 0.3), "ok")
+        self.assertEqual(seen[-2:], ["own/model", "own/fallback"])
+
+    def test_free_auto_failure_never_spends(self):
+        ms._last_kick = time.time()
+        ms.mark_empty()
+        p, seen = self._auto({"own/model": "teuer"})
+        with mock.patch.object(ms, "active", return_value=True), mock.patch.object(ms, "prepare"):
+            with self.assertRaises(RuntimeError) as cm:
+                p._with_free_fallback([{"role": "user", "content": "x"}], 0.3)
+        self.assertEqual(seen, ["a/free:free"])
+        self.assertIn("kein kostenloses Modell", str(cm.exception))
+        self.assertNotIn("user_x", str(cm.exception))
+
     def test_measured_tokens_replace_estimate(self):
         est = ms.tokens("swarm")
         self.assertFalse(est[2])

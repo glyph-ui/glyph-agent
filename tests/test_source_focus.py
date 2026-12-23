@@ -95,6 +95,88 @@ class RelevantWindowTests(unittest.TestCase):
         self.assertTrue(part.startswith("Titel DGUV"))
 
 
+class NameHitTests(unittest.TestCase):
+    """Namens-Treffer ohne Textauszug galten als „auszug“ (Nachtest 2026-12-23)."""
+
+    def _trace(self, rows):
+        return tool_loop._build_sources_trace([{"tool": "VaultFind", "result": {"ok": True, "result": {
+            "selected": len(rows), "sources": [r["path"] for r in rows], "results": rows}}}])
+
+    def test_selected_hit_without_text_is_name_only(self):
+        result = {"answer": "Nichts genannt.", "trace": {"sources": self._trace([
+            {"path": "/V/a.pdf", "text": "Auszug"},
+            {"path": "/V/b.docx", "text": ""},
+            {"path": "/V/c.pdf", "text": "Namens-Treffer: …", "source": "name_match"},
+        ])}}
+        with mock.patch.object(tool_loop, "_is_vault_dir", return_value=False):
+            tool_loop._focus_sources(result)
+        vault = result["trace"]["sources"]["vault"]
+        self.assertEqual({f["path"]: f["treffer"] for f in vault["files"]},
+                         {"/V/a.pdf": "auszug", "/V/b.docx": "name", "/V/c.pdf": "name"})
+        self.assertEqual(vault["count"], 3)
+
+    def test_uncited_folders_do_not_count(self):
+        result = {"answer": "Nichts genannt.", "trace": {"sources": self._trace([
+            {"path": "/V/Ordner", "text": ""}, {"path": "/V/a.pdf", "text": "x"}])}}
+        with mock.patch.object(tool_loop, "_is_vault_dir", side_effect=lambda p: p.endswith("Ordner")):
+            tool_loop._focus_sources(result)
+        vault = result["trace"]["sources"]["vault"]
+        self.assertEqual((vault["count"], vault["items"], len(vault["files"])), (1, ["/V/a.pdf"], 1))
+
+
+class ContinueCutAnswerTests(unittest.TestCase):
+    def _run(self, replies):
+        from core.providers import openrouter as orp
+        seen, queue = [], list(replies)
+
+        def ask(msgs):
+            seen.append(msgs)
+            text, orp._FINISH.value = queue.pop(0)
+            if isinstance(text, Exception):
+                raise text
+            return text
+
+        out = tool_loop._continue_if_cut(ask, [{"role": "user", "content": "F"}])
+        return out, len(seen), orp.last_finish()
+
+    def test_rest_is_fetched_once(self):
+        out, n, fin = self._run([("Satz eins. Satz zwei bricht", "length"),
+                                 ("Satz zwei ganz.\n\n**Stand**\n2026", "stop")])
+        self.assertEqual(out, "Satz eins. Satz zwei ganz.\n\n**Stand**\n2026")
+        self.assertEqual((n, fin), (2, "stop"))
+
+    def test_list_continues_on_new_line_without_repeat(self):
+        out, _, _ = self._run([("**A**\n- Punkt eins.\n- Pun", "length"), ("- Punkt zwei.", "stop")])
+        self.assertEqual(out, "**A**\n- Punkt eins.\n- Punkt zwei.")
+        out, _, _ = self._run([("**A**\n- Punkt eins ist lang.\n- P", "length"),
+                               ("- Punkt eins ist lang.\n- Zwei.", "stop")])
+        self.assertEqual(out, "**A**\n- Punkt eins ist lang.\n- Zwei.")
+
+    def test_complete_or_tool_answers_stay_untouched(self):
+        self.assertEqual(self._run([("Fertig.", "stop")])[:2], ("Fertig.", 1))
+        self.assertEqual(self._run([('{"name": "WebSearch", "arg', "length")])[1], 1)
+
+    def test_failed_continuation_keeps_cut_marker(self):
+        out, _, fin = self._run([("Eins. Zwei bri", "length"), (RuntimeError("x"), "")])
+        self.assertEqual((out, fin), ("Eins. Zwei bri", "length"))
+
+
+class HitMarkTests(unittest.TestCase):
+    def test_partial_name_match_is_side_hit_and_last(self):
+        from core import vault_preview as vp
+        hits = [{"kind": "file", "path": "/V/Checkliste QM.xlsx"},
+                {"kind": "file", "path": "/V/Checkliste Brandschutz.pdf"},
+                {"kind": "file", "path": "/V/x.md", "excerpt": "Brandschutz im Betrieb"},
+                {"kind": "folder", "path": "/V/Brandschutz"}]
+        with mock.patch.object(vp, "_disk_id", side_effect=lambda p: p):
+            out = vp._mark_hits("Checkliste Brandschutz", hits, {"/V/x.md"})
+            self.assertEqual(out[0]["path"], "/V/Checkliste Brandschutz.pdf")
+            self.assertEqual(out[1]["treffer"], "inhalt")
+            self.assertTrue(out[-1]["neben"])
+            one = vp._mark_hits("Welche Unterlagen gibt es zum Brandschutz?", hits[3:], set())
+            self.assertFalse(one[0]["neben"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -246,3 +328,26 @@ class TruncatedTailTests(unittest.TestCase):
 
         with mock.patch.object(tool_loop, "_run_core", side_effect=fake_stop):
             self.assertEqual(tool_loop.run("x")["answer"], "Gut.\n- Stichpunkt ohne Punkt")
+
+
+class FocusRuleSearchTests(unittest.TestCase):
+    def test_rule_text_is_attached_for_everyday_question(self):
+        from core import web
+        rule = "Kopf " * 400 + "Ausstattung " * 1500 + (
+            "7.4.2 Instandhaltung: Feuerlöscher alle zwei Jahre. Lässt der Hersteller "
+            "längere Fristen zu, können diese herangezogen werden. ") + "Anhang " * 1500
+
+        def exa(q, count=5, include_domains=None):
+            if include_domains == ["baua.de"]:
+                self.assertIn("ASR A2.2", q)
+                return [{"title": "ASR A2.2 Maßnahmen gegen Brände",
+                         "url": "https://www.baua.de/ASR-A2-2.pdf", "_text": rule}]
+            return [{"title": f"Prüffrist Feuerlöscher {i}", "url": f"https://blog{i}.example/x"}
+                    for i in range(5)]
+
+        with mock.patch.object(web, "search_exa", side_effect=exa), \
+             mock.patch.object(web, "search_tinyfish", return_value=[]), \
+             mock.patch.object(web, "fetch_tinyfish", return_value=""):
+            rows = web.web_search("Welche Prüffrist gilt für Feuerlöscher?", count=5)
+        self.assertEqual(rows[0]["url"], "https://www.baua.de/ASR-A2-2.pdf")
+        self.assertIn("längere Fristen", rows[0]["text"])

@@ -69,6 +69,11 @@ FREE_RETRY_S = 3600
 KICK_GAP_S = 120  # sofortiger Abgleich höchstens alle 2 Minuten
 GONE_MARKERS = ("http 404", "http 410", "no endpoints", "not a valid model", "model not found",
                 "is not available", "does not exist")
+# Modell antwortet grundsätzlich nicht als Chat (z. B. nur Werkzeugwahl).
+UNFIT_MARKERS = ("non-empty 'tools'", "only respond with a tool", "does not support chat")
+UNFIT_SECS = 30 * 86400
+# Gratis-Modelle fallen oft aus (429) — mehr Kandidaten je Anfrage als bezahlt.
+FREE_TRIES = 6
 DECIDER_TIMEOUT = 2.5
 
 # Kostenrahmen: höchster Mischpreis je 1 Mio. Token in USD (Ein- und Ausgabe im
@@ -677,6 +682,13 @@ def on_failure(mid, err):
         drop(mid)
         kick()
         return "gone"
+    if any(m in text for m in UNFIT_MARKERS):
+        # Bleibt über den nächsten Abgleich hinaus gesperrt (drop() nicht).
+        with _lock:
+            _load().setdefault("stats", {}).setdefault(mid, {})["unfit"] = int(time.time())
+            _event(f"{mid} antwortet nicht im Chat → aus der Auswahl")
+            _save()
+        return "unfit"
     return "error"
 
 
@@ -781,6 +793,8 @@ def mix_price(model, base):
 
 def _stats_ok(mid, base):
     st = (_load().get("stats") or {}).get(mid) or {}
+    if time.time() - st.get("unfit", 0) < UNFIT_SECS:
+        return False
     if st.get("fail", 0) > 0.5 and st.get("n", 0) >= 2 and time.time() - st.get("at", 0) < 3600:
         return False
     max_s = PROFILES.get(base, PROFILES["search"])["max_s"]
@@ -1241,7 +1255,8 @@ def plan(base, text="", *, vision=False, attachments=0):
             reason += f" · eingeschätzt von {did.split('/')[-1]}"
         counted = list(_counting(_factors(base)))[:3]
         reason += " · zählt: " + ", ".join(SKILLS[k]["label"] for k in counted)
-    return {"models": [m["id"] for m in ranked[:3]], "reason": reason, "free": free, "difficulty": level}
+    tries = FREE_TRIES if free else 3
+    return {"models": [m["id"] for m in ranked[:tries]], "reason": reason, "free": free, "difficulty": level}
 
 
 def _usd(n):

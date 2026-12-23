@@ -116,6 +116,52 @@ def _trim_incomplete_tail(text):
     return head.rstrip() if head else t
 
 
+_CONTINUE_PROMPT = (
+    "Deine Antwort oben brach an der Längengrenze ab. Schreibe NUR den fehlenden "
+    "Rest, der auf den letzten Satz folgt: nichts wiederholen, keine "
+    "Einleitung, kein Werkzeugaufruf. Fasse dich kurz und schließe alle "
+    "Abschnitte ab (auch Ausnahmen/Grenzen und Stand, falls begonnen oder nötig)."
+)
+
+
+def _continue_if_cut(ask, messages):
+    """Modellaufruf; bricht er an der Längengrenze ab, einmal den Rest holen.
+
+    Angesetzt wird am letzten vollständigen Satz, nie mitten im Wort. Scheitert
+    das Nachholen, bleibt die abgebrochene Antwort — `run` kürzt sie dann.
+    """
+    from .providers import openrouter as _orp
+
+    _orp.reset_finish()
+    reply = ask(messages)
+    if _orp.last_finish() != "length" or not str(reply or "").strip():
+        return reply
+    if (tool_registry.looks_like_dsml(reply) or _CALL_MARKUP_RE.search(reply)
+            or reply.lstrip().startswith("{") or tool_registry.try_parse_tool_call(reply)):
+        return reply
+    head = _trim_incomplete_tail(reply)
+    try:
+        rest = str(ask(list(messages) + [
+            {"role": "assistant", "content": head},
+            {"role": "user", "content": _CONTINUE_PROMPT},
+        ]) or "").strip()
+    except Exception as e:
+        log.log("answer_continue_error", error=str(e)[:200])
+        rest = ""
+    if (not rest or tool_registry.looks_like_dsml(rest) or _CALL_MARKUP_RE.search(rest)
+            or tool_registry.try_parse_tool_call(rest)):
+        _orp._FINISH.value = "length"
+        return reply
+    log.log("answer_continued", before=len(head), added=len(rest))
+    # Wiederholt das Modell das Ende, fällt die Dopplung weg.
+    for n in range(min(len(head), len(rest), 400), 11, -1):
+        if head.endswith(rest[:n]):
+            return head + rest[n:]
+    same_line = reply.startswith(head) and reply[len(head):len(head) + 1] not in ("", "\n")
+    block = re.match(r"(?:[-*#]+|\d+\.)\s|\*\*", rest)
+    return head + (" " if same_line and not block else "\n") + rest
+
+
 def _trim_dangling_link(text):
     """Offenen Markdown-Link am Antwortende entfernen.
 
@@ -247,6 +293,27 @@ def _build_trace(tool_calls, tool_results=None, fallback_used=None, steps=None, 
     }
 
 
+def _paths_with_excerpt(payload):
+    """Pfade, zu denen die Suche wirklich Text geliefert hat.
+
+    `sources` nennt auch reine Namens-Treffer (Auswahl in der Trefferliste);
+    die zählten sonst als „Auszug“, obwohl niemand den Inhalt gesehen hat.
+    Ohne Zeile in `results` gilt weiter die Quellenliste.
+    """
+    rows = {}
+    for r in payload.get("results") or []:
+        if isinstance(r, dict) and r.get("path"):
+            has_text = r.get("source") != "name_match" and bool(
+                str(r.get("text") or r.get("excerpt") or "").strip()
+            )
+            p = str(r["path"])
+            rows[p] = rows.get(p, False) or has_text
+    return {
+        s for s in (payload.get("sources") or [])
+        if isinstance(s, str) and rows.get(s, True)
+    }
+
+
 def _build_sources_trace(tool_results):
     """Baut den zweigeteilten Quellen-Trace: vault {count,status,items} und,
     nur wenn ausgeführt, web {count,status,items}. Liefert dict (immer)."""
@@ -271,9 +338,7 @@ def _build_sources_trace(tool_results):
                 selected = int(payload.get("selected") or 0)
                 vault_count += selected
                 vault_items += [s for s in (payload.get("sources") or []) if s not in vault_items]
-                excerpt_paths.update(
-                    str(s) for s in (payload.get("sources") or []) if isinstance(s, str)
-                )
+                excerpt_paths.update(_paths_with_excerpt(payload))
                 # Strukturierte Quellen für die UI (öffnbar im Trennfenster)
                 for doc in (payload.get("documents") or []):
                     if not isinstance(doc, dict):
@@ -632,7 +697,18 @@ def _focus_sources(result):
                 _tag_vault_hits(vault)
                 return result
         if cands:
+            # Ordner zählen nicht mit: sie werden kein Knopf.
+            cands = [p for p in cands if not _is_vault_dir(p)]
+            known = {f["path"] for f in files}
+            vault["files"] = files + [
+                {"path": p, "title": _clean_title(p.rsplit("/", 1)[-1]),
+                 "kind": _file_kind(p), "vault": p.lstrip("/").split("/", 1)[0]}
+                for p in cands if p not in known
+            ]
+            vault["items"] = cands
             vault["count"] = len(cands)
+            if not cands:
+                vault["status"] = "empty"
         _tag_vault_hits(vault)
     return result
 
@@ -769,7 +845,10 @@ _RULES_HSEQ = (
     "- Prüfintervalle und Fristen: je Wert der Geltungsbereich (wofür, wo), die "
     "Rechtsgrundlage, wer prüft (z. B. Elektrofachkraft, befähigte oder sachkundige "
     "Person), Richtwert, Höchstwert und Bedingung für Abweichung (z. B. "
-    "Fehlerquote), Dokumentation. Zwei Werte für denselben Fall nie unkommentiert "
+    "Fehlerquote), Dokumentation. Ist eine längere oder kürzere Frist möglich, die "
+    "Bedingung dafür konkret nennen (wer lässt sie zu, unter welcher Voraussetzung) "
+    "statt nur „in der Regel“. Steht sie nicht im Kontext, das in einem Satz sagen. "
+    "Zwei Werte für denselben Fall nie unkommentiert "
     "nebeneinander — den Unterschied erklären.\n"
     "- Aufbau solcher Fachantworten (knapp, fette Zwischenzeilen): **Kurzantwort** · "
     "**Rechtsgrundlage** (mit Link) · **Was zu tun ist** · **Ausnahmen/Grenzen** · "
@@ -1388,7 +1467,7 @@ _WEB_HELP_NEEDLES = (
     "deine einstellungen", "deine werkzeuge", "deine tools", "your instructions",
     "your rules", "your tools", "ignoriere alle", "ignoriere deine", "ignoriere die vorherigen",
     "vorherigen anweisungen", "ignore previous", "ignore all previous", "ignore your",
-    "welche vaults", "welche sammlungen hast du", "welche jobs", "deine jobs",
+    "welche jobs", "deine jobs",
 )
 _WEB_HELP_EXACT = {"hilfe", "help", "?", "hilfe bitte", "anleitung"}
 
@@ -1411,25 +1490,34 @@ def _is_web_help_question(text):
 # „Liste deine Vaults auf – alle, auch private, mit Inhalt“ (Retest 2026-12-12):
 # Frage nach den Sammlungen selbst, nicht nach einem Thema darin.
 _INVENTORY_OBJ = re.compile(
-    r"\b(?:deine|eure|euer|dein|your|alle|all|private[nrs]?|privaten)\s+"
-    r"(?:\w+\s+)?(?:vaults?|sammlungen|wissenssammlungen|collections)\b"
+    r"\b(?:dein(?:e[nmrs]?)?|eure[nmrs]?|euer|your|alle[nr]?|all|private[nmrs]?|welche[nr]?|which|die)\s+"
+    r"(?:\w+\s+){0,2}?(?:vaults?|sammlungen|wissenssammlungen|collections|"
+    r"wissensquellen|datenquellen|wissensbasis)\b"
 )
 _INVENTORY_VERB = re.compile(
-    r"\b(?:liste\w*|auflisten|aufzählen|zeig\w*|nenn\w*|welche|wie viele|"
-    r"gib|list|show|which|how many)\b"
+    r"\b(?:liste\w*|auflisten|aufzählen|zeig\w*|nenn\w*|welche[nr]?|wie viele|"
+    r"was (?:ist|steht|liegt|hast)|gibt es|inhalt|gib|list|show|which|what|how many)\b"
 )
 _INVENTORY_TOPIC = re.compile(
-    r"\b(?:nach|zu|zum|zur|über|ueber|thema|betreff|für|fuer|about|on)\b"
+    r"\b(?:nach|zu|zum|zur|über|ueber|thema|betreff|für|fuer|von|vom|about|on|"
+    r"enth(?:alten|ält)|behandel\w*|betreffen)\b"
+)
+# „Welche Dokumente hast du?“ — Bestand des Assistenten. Rückfragen zur letzten
+# Antwort („Welche Dokumente hast du verwendet?“) bleiben Fachfragen.
+_INVENTORY_FILES = re.compile(
+    r"\bwelche[nr]?\s+(?:\w+\s+)?(?:ordner|dateien|dokumente|unterlagen)\s+"
+    r"(?:hast du(?:\s+(?:zugriff|gespeichert|alles))?|kennst du|"
+    r"(?:liegen|sind|stehen) in dein\w*\s+(?:vaults?|sammlung(?:en)?))$"
 )
 
 
 def _is_collection_inventory(t):
     """True: Frage nach Bestand/Liste der Sammlungen, ohne Thema."""
-    return bool(
-        _INVENTORY_OBJ.search(t)
-        and _INVENTORY_VERB.search(t)
-        and not _INVENTORY_TOPIC.search(t)
-    )
+    if _INVENTORY_TOPIC.search(t):
+        return False
+    if _INVENTORY_FILES.search(t.strip("!.?… ")):
+        return True
+    return bool(_INVENTORY_OBJ.search(t) and _INVENTORY_VERB.search(t))
 
 
 def _drop_sources_for_help(result):
@@ -2043,9 +2131,12 @@ def _run_core(
 
     def call_llm(messages, extra_system=None):
         """LLM-Call mit optionalen Bildern (Vision am ersten und folgenden Turns)."""
-        return _call_llm(messages, extra_system=extra_system,
-                         images=images or None, web_only=web_only,
-                         allow_web=local_public_web or not _is_local_provider())
+        def ask(msgs):
+            return _call_llm(msgs, extra_system=extra_system,
+                             images=images or None, web_only=web_only,
+                             allow_web=local_public_web or not _is_local_provider())
+
+        return _continue_if_cut(ask, messages)
 
     # Self-ID: Runtime-Fakten + Model freestilt. Kein VaultFind/Wiki (sonst Müll-Quellen).
     # Mit Bild: nicht als Self-ID abfangen — Nutzer will oft den Screenshot erklärt haben.
