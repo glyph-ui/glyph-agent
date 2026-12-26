@@ -69,9 +69,11 @@ def load_scope():
     def lst(v):
         return [str(s).strip() for s in v if str(s).strip()] if isinstance(v, list) else None
 
+    v = lst(raw.get("vaults"))
+    d = lst(raw.get("denyPaths"))
     return {
-        "vaults": lst(raw.get("vaults")) or list(DEFAULT_SCOPE["vaults"]),
-        "denyPaths": lst(raw.get("denyPaths")) or list(DEFAULT_SCOPE["denyPaths"]),
+        "vaults": v if v is not None else list(DEFAULT_SCOPE["vaults"]),
+        "denyPaths": d if d is not None else list(DEFAULT_SCOPE["denyPaths"]),
     }
 
 
