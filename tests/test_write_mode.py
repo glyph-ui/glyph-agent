@@ -34,6 +34,10 @@ class ParseReplyTests(unittest.TestCase):
         self.assertIn("KEINE Hinweise", write_mode.SYSTEM)
         # Abwertende Stellen sachlich formulieren und als Hinweis nennen.
         self.assertIn("Beleidigende, abwertende oder unsachliche Stellen", write_mode.SYSTEM)
+        # Schreibauftrag ohne langen Ausgangstext: vollständiger Entwurf, keine Stummel.
+        self.assertIn("Schreibauftrag/Entwurf ohne langen Ausgangstext", write_mode.SYSTEM)
+        self.assertIn("nicht auf einen Ein-Satz-Stummel verkürzen", write_mode.SYSTEM)
+        self.assertIn("[Platzhalter]", write_mode.SYSTEM)
 
     def test_no_notes_when_keine(self):
         r = write_mode.parse_reply("<<<TEXT\nHallo.\nTEXT>>>\nHINWEISE:\n- keine\nOPTIONEN: Kürzer")
