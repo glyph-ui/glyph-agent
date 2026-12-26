@@ -88,6 +88,8 @@ Die Suchbrücke (`core/query_bridge.py`) macht aus einer Rückfrage mit Chat-Ver
 
 `POST /chat` mit `"surface": "web"` gilt für die Web-Fläche: nur freigegebene Pfade, dauerhaft geschwärzte Ausgabe.
 
+> **Hinweis zur Vault-Suche im Web:** Die Vault-Suche für den Web-Zugang befindet sich derzeit in der Überarbeitung (u. a. Bereinigung der Vorlagen und Datenschutz-Prüfung) und ist daher vorübergehend nicht freigeschaltet. Lokal auf dem eigenen Rechner funktioniert der Zugriff wie gewohnt.
+
 Streaming: `Accept: application/x-ndjson` liefert Stufen und die Antwort als JSON-Zeilen.
 
 ## HTTP-Endpunkte
@@ -125,7 +127,7 @@ Die Antwort enthält `answer`, `used_provider` und `used_model`.
 | `POST` | `/vaults/<id>/pins` | Pin setzen `{path, label?}` |
 | `PATCH` | `/vaults/<id>/pins` | Pin setzen (Alias) |
 | `DELETE` | `/vaults/<id>/pins` | Pin entfernen `{path}` |
-| `POST` | `/vault/find` | Vault-Suche ohne Sprachmodell |
+| `POST` | `/vault/find` | Vault-Suche ohne Sprachmodell. Für den Web-Zugang derzeit in Überarbeitung und vorübergehend nicht freigeschaltet. |
 | `GET` | `/vault/file` | Datei aus einem angebundenen Vault lesen |
 
 Vault-Rechte in der Registry: `r` lesen, `rw` lesen und schreiben, `private` lokal gesperrt für die übliche Suche. Die lebende Liste steht in `~/.glyph/vaults.json`.
@@ -166,7 +168,7 @@ Vault-Rechte in der Registry: `r` lesen, `rw` lesen und schreiben, `private` lok
 4. **Kein Löschen aus dem Chat:** Der Agent liest, legt an und ergänzt. Vor dem Schreiben entsteht ein Backup unter `vault/backups/`.
 5. **Cloud-Ausschnitt:** `EXTERNAL_MAX_CHARS` kürzt den Kontext vor der Cloud-Übergabe. Jede Cloud-Sendung wird in `logs/actions.jsonl` protokolliert.
 6. **PII-Gate:** Vor einem Cloud-Aufruf im Agent-Modus werden E-Mail, IBAN, Telefon, Namen nach Anrede und Firmennamen durch Platzhalter ersetzt. In der lokalen Antwort kommen die Originale zurück. Abschalten: `PII_GATE=off`. Zusätzliche Begriffe: `~/.glyph/pii-terms.json` oder `PII_TERMS_FILE`.
-7. **Web-Fläche:** `~/.glyph-ui/web-scope.json` legt fest, welche Sammlungen und Ordner Gäste sehen. Die Ausgabe wird dauerhaft geschwärzt (`[Name]`, `[Firma]`, …). Original-PDFs und Office-Dateien verlassen den Rechner für Web-Gäste nicht als Rohdatei.
+7. **Web-Fläche:** `~/.glyph-ui/web-scope.json` legt fest, welche Sammlungen und Ordner Gäste sehen dürfen. Die Ausgabe wird dauerhaft geschwärzt (`[Name]`, `[Firma]`, …). Original-PDFs und Office-Dateien verlassen den Rechner für Web-Gäste nicht als Rohdatei. Die Vault-Suche für den Web-Zugang ist derzeit in Überarbeitung und vorübergehend nicht freigeschaltet; lokal bleibt sie verfügbar.
 8. **Websuche:** In die Suchanfrage gehören öffentliche Begriffe, keine privaten Vault-Texte.
 
 Beispiel für `web-scope.json`:
@@ -180,7 +182,7 @@ Beispiel für `web-scope.json`:
 
 Die Datei wird bei jeder Anfrage neu gelesen. `GLYPH_UI_STATE_DIR` verschiebt den Ordner, Standard ist `~/.glyph-ui`.
 
-Auf der Web-Fläche sind nur diese Werkzeuge erlaubt: `VaultFind` (inkl. Aliase), `ListVaultDir`, `ReadNote`, `ReadPdf`, `ReadDoc`, `WebSearch`, `BrowseUrl`, `FetchUrl`, `ExtractUrl`, `Summarize`, `ChatDatei`.
+Auf der Web-Fläche sind nur diese Werkzeuge vorgesehen: `VaultFind` (inkl. Aliase), `ListVaultDir`, `ReadNote`, `ReadPdf`, `ReadDoc`, `WebSearch`, `BrowseUrl`, `FetchUrl`, `ExtractUrl`, `Summarize`, `ChatDatei`. Die Vault-Suche selbst ist für Web-Gäste derzeit in Überarbeitung und vorübergehend nicht freigeschaltet.
 
 ## Werkzeuge
 

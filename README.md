@@ -8,7 +8,7 @@ Die Chat-Oberfläche ist Glyph. In der App heißt das Profil **°_Agent**. Glyph
 
 - **Fach-Suche mit Quellen:** Fragen können mit Fundstellen aus dem Web und, wenn du es willst, aus deinen Notizen beantwortet werden.
 - **Schreiben:** Entwürfe, Zusammenfassungen und Überarbeitungen entstehen im Chat. Auf Wunsch gibt es eine Datei zum Mitnehmen, ohne den Vault zu ändern.
-- **Lokaler Vault-Zugriff:** Notizen und PDFs bleiben auf dem Rechner. Optional gilt für Web-Gäste ein eigenes Tor plus Schwärzung persönlicher Angaben.
+- **Lokaler Vault-Zugriff:** Notizen und PDFs bleiben auf dem Rechner. Die Vault-Suche für Web-Gäste ist derzeit in Überarbeitung und vorübergehend nicht freigeschaltet.
 - **Slash-Skills:** Abläufe wie `/5-whys` oder `/merken` startest du in Glyph. Die Skill-Dateien liegen lokal bei dir.
 - **Lokale API für glyph-ui:** Glyph verbindet sich mit dem Dienst auf `127.0.0.1:18899`. Du kannst denselben Dienst auch direkt ansprechen.
 
@@ -46,9 +46,11 @@ Deinen Vault bindest du in Glyph an, zum Beispiel `~/ObsidianVaults/Mein-Vault`.
 
 Auf deinem Rechner siehst du die volle lokale Ansicht. Deine Vaults bleiben bei dir. Zum Antworten geht der nötige Ausschnitt an den KI-Anbieter, den du gewählt hast. Vorher ersetzt ein Filter Namen, E-Mail-Adressen, Telefonnummern und ähnliche Angaben durch Platzhalter und setzt sie in der Antwort wieder ein.
 
-Optional gibt es die Web-Ansicht unter [glyph-ui.com](https://glyph-ui.com). Sie läuft über denselben Rechner. Gäste sehen nur die Sammlungen und Ordner, die du in `~/.glyph-ui/web-scope.json` freigibst. Was zurückgeht, wird dauerhaft geschwärzt. Private Vaults und gesperrte Ordner bleiben lokal und gehören nicht in diese Freigabe.
+Optional gibt es die Web-Ansicht unter [glyph-ui.com](https://glyph-ui.com). Sie läuft über denselben Rechner. Was zurückgeht, wird dauerhaft geschwärzt. Private Vaults und gesperrte Ordner bleiben lokal.
 
-Ein kurzes Beispiel für die Freigabe:
+> **Hinweis zur Vault-Suche im Web:** Die Vault-Suche für den Web-Zugang befindet sich derzeit in der Überarbeitung (u. a. Bereinigung der Vorlagen und Datenschutz-Prüfung) und ist daher vorübergehend nicht freigeschaltet. Lokal auf dem eigenen Rechner funktioniert der Zugriff wie gewohnt.
+
+Sobald die Web-Suche wieder offen ist, sehen Gäste nur die Sammlungen und Ordner, die du in `~/.glyph-ui/web-scope.json` freigibst. Ein kurzes Beispiel für die Freigabe:
 
 ```json
 {
