@@ -25,7 +25,7 @@ Kosten und Schutz:
     ohnehin antwortet. An Exa/TinyFish geht nur die fertige Suchanfrage, nie
     Vault-Inhalt (Regel aus core/web.py).
 
-Copyright (c) 2026 Alexander Hubert · SPDX-License-Identifier: MIT
+Copyright (c) 2026 Alexander Hubert · SPDX-License-Identifier: LicenseRef-Proprietary
 """
 from __future__ import annotations
 

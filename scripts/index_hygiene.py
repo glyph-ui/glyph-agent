@@ -20,7 +20,7 @@ Schreibt Bericht nach logs/index_hygiene_report.json. Exit 1 bei Befund.
 Läuft nach jedem Index-Aufbau automatisch mit (vault_index_refresh.py).
 
 Aufruf: python3 scripts/index_hygiene.py
-Copyright (c) 2026 Alexander Hubert — MIT License
+Copyright (c) 2026 Alexander Hubert — All Rights Reserved
 """
 import json
 import os

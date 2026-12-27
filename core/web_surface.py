@@ -12,7 +12,7 @@ Die UI kennzeichnet Anfragen von glyph-ui.com mit `surface: "web"` (Chat-Body,
 
 Der Desktop (Admin) ist nicht betroffen.
 
-Copyright (c) 2026 Alexander Hubert · SPDX-License-Identifier: MIT
+Copyright (c) 2026 Alexander Hubert · SPDX-License-Identifier: LicenseRef-Proprietary
 """
 from __future__ import annotations
 

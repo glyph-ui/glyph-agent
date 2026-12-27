@@ -73,6 +73,6 @@ python3 -m unittest discover -s tests
 
 ## Rechte & Lizenz
 
-[MIT License](./LICENSE), © 2026 Alexander Hubert.
+[Proprietär — Alle Rechte vorbehalten](./LICENSE), © 2026 Alexander Hubert.
 
 Quellcode: [github.com/glyph-ui/glyph-agent](https://github.com/glyph-ui/glyph-agent). Die Oberfläche dazu: [github.com/glyph-ui/glyph-ui](https://github.com/glyph-ui/glyph-ui).
