@@ -21,7 +21,7 @@ Zusätzlich die Brücke nach Plan & Aktivität: ``plan_overview``,
 bestehende SoT ``jobs/recurring.json`` (core.recurring) und die Glyph-Aufgaben
 (core.tasks) — keine zweite Wahrheit.
 
-Copyright (c) 2026 Alexander Hubert · SPDX-License-Identifier: MIT
+Copyright (c) 2026 Alexander Hubert · SPDX-License-Identifier: LicenseRef-Proprietary
 """
 from __future__ import annotations
 

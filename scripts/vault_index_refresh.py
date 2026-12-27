@@ -25,7 +25,7 @@ Aufruf: über scripts/jobs-catchup.sh (alle 15 Min, hier gedrosselt) oder manuel
   python3 scripts/vault_index_refresh.py --status   # nur anzeigen
   python3 scripts/vault_index_refresh.py --force    # drosselung übergehen
 
-Copyright (c) 2026 Alexander Hubert — MIT License
+Copyright (c) 2026 Alexander Hubert — All Rights Reserved
 """
 from __future__ import annotations
 

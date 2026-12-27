@@ -2,7 +2,7 @@
 
 Technische Referenz zu glyph-agent. Die kurze Übersicht für den Einstieg steht in der [README](../README.md).
 
-**Erstellt von Alexander Hubert** · Copyright © 2026 · [MIT License](../LICENSE)
+**Erstellt von Alexander Hubert** · Copyright © 2026 · [Proprietär — Alle Rechte vorbehalten](../LICENSE)
 
 glyph-agent ist der lokale HTTP-Dienst hinter dem Glyph-Profil **°_Agent** (interne id `glyph-agent`). Glyph übersetzt die Chat-Oberfläche in Anfragen an diesen Dienst. Die Suche, die Werkzeuge und die Antwort entstehen hier.
 
@@ -394,4 +394,4 @@ Es gibt keinen eigenen Linter in diesem Repo. Die Tests sind die vorhandene Prü
 
 ## Lizenz
 
-[MIT](../LICENSE) © 2026 Alexander Hubert
+[Proprietär — Alle Rechte vorbehalten](../LICENSE) © 2026 Alexander Hubert
